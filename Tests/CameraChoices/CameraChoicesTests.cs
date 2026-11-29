@@ -102,6 +102,9 @@ public class CameraChoicesTests
         SetField(choices, "ballCon", ballController);
         SetField(choices, "btnSkip", skip);
         SetField(choices, "camManager", manager);
+        // Existing camera/round tests begin during gameplay, after the starter.
+        // Startup tests explicitly clear this guard before sending their events.
+        SetField(choices, "starterQueued", true);
         ui.SetActive(true);
         yield return new WaitForSecondsRealtime(0.2f);
         KHS_Script_PlungerController.RaiseLaunched();
@@ -110,6 +113,7 @@ public class CameraChoicesTests
     [TearDown]
     public void TearDown()
     {
+        BallARetroDemoRun.TestCurrent = null;
         for (int i = objects.Count - 1; i >= 0; --i)
             if (objects[i]) Object.DestroyImmediate(objects[i]);
         objects.Clear();
@@ -611,6 +615,241 @@ public class CameraChoicesTests
         yield return new WaitForSecondsRealtime(0.2f);
         Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }),
             "The intro must request the first zero-based banner exactly once.");
+    }
+
+    [UnityTest]
+    public IEnumerator RetryShowsRoundOneBeforeStarterOnEveryObservedFrame()
+    {
+        var banner = MakeStartupBanner();
+        Time.timeScale = 0f; // The scene loader hands the new scene a paused run.
+        PSH.PSH_Script_GameSceneDirector.RaiseRetry();
+        yield return WaitForFirstBanner(banner);
+        for (int frame = 0; frame < 8; frame++)
+        {
+            Assert.That(banner.IsVisible, Is.True);
+            Assert.That(IsChoiceOpen, Is.False, "The starter must not cover or precede the round-one banner.");
+            Assert.That(Time.timeScale, Is.Zero);
+            yield return null;
+        }
+        banner.Complete();
+        yield return WaitForStarterWhilePaused();
+        Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }));
+    }
+
+    [UnityTest]
+    public IEnumerator RetryHoldsPhysicsThroughBannerChoiceAndCameraReturn()
+    {
+        var banner = MakeStartupBanner();
+        int resumes = 0;
+        System.Action countResume = () => resumes++;
+        PSH_Script_GameplayInput.Resumed += countResume;
+        try
+        {
+            Time.timeScale = 0f;
+            PSH.PSH_Script_GameSceneDirector.RaiseRetry();
+            yield return WaitForFirstBanner(banner);
+            banner.Complete();
+            Assert.That(Time.timeScale, Is.Zero, "Banner completion must not create an unpaused frame before the starter.");
+            Assert.That(resumes, Is.Zero, "Even a same-frame Resume/repause can unlock input observers.");
+            yield return WaitForStarterWhilePaused();
+            for (int frame = 0; frame < 8; frame++)
+            {
+                Assert.That(Time.timeScale, Is.Zero);
+                Assert.That(resumes, Is.Zero);
+                yield return null;
+            }
+            SetField(manager, "moveDuration", .3f);
+            content.GetComponentInChildren<Button>().onClick.Invoke();
+            Assert.That(roller.Picks, Is.EqualTo(1));
+            Assert.That(Time.timeScale, Is.Zero, "Picking the starter cannot resume an offscreen ball.");
+            float deadline = Time.realtimeSinceStartup + 2f;
+            while (monitor.gameObject.activeInHierarchy && Time.realtimeSinceStartup < deadline)
+            {
+                Assert.That(Time.timeScale, Is.Zero, "Every monitor return frame must remain paused.");
+                Assert.That(resumes, Is.Zero);
+                yield return null;
+            }
+            AssertOnlyCamera(0);
+            Assert.That(Time.timeScale, Is.EqualTo(1f));
+            Assert.That(resumes, Is.EqualTo(1));
+            Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }), "Picking the starter must not replay round one.");
+            Assert.That(IsChoiceOpen, Is.False);
+        }
+        finally { PSH_Script_GameplayInput.Resumed -= countResume; }
+    }
+
+    [UnityTest]
+    public IEnumerator RetrySignalsCannotDuplicateBannerOrStarter()
+    {
+        var banner = MakeStartupBanner();
+        Time.timeScale = 0f;
+        PSH.PSH_Script_GameSceneDirector.RaiseRetry();
+        yield return WaitForFirstBanner(banner);
+        for (int signal = 0; signal < 7; signal++)
+        {
+            PSH.PSH_Script_GameSceneDirector.RaiseRetry();
+            yield return null;
+            Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }));
+            Assert.That(IsChoiceOpen, Is.False);
+        }
+        banner.Complete();
+        yield return WaitForStarterWhilePaused();
+        for (int signal = 0; signal < 7; signal++)
+        {
+            PSH.PSH_Script_GameSceneDirector.RaiseRetry();
+            yield return null;
+            Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }));
+            Assert.That(IsChoiceOpen, Is.True);
+        }
+        content.GetComponentInChildren<Button>().onClick.Invoke();
+        yield return new WaitForSecondsRealtime(.25f);
+        PSH.PSH_Script_GameSceneDirector.RaiseRetry();
+        yield return new WaitForSecondsRealtime(.25f);
+        Assert.That(roller.Picks, Is.EqualTo(1));
+        Assert.That(IsChoiceOpen, Is.False, "A stale retry signal must not reopen a completed starter.");
+        Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }));
+        Assert.That(Time.timeScale, Is.EqualTo(1f));
+    }
+
+    [UnityTest]
+    public IEnumerator RetryReceivedBeforeCameraStartStillShowsBannerThenStarter()
+    {
+        var banner = MakeStartupBanner();
+        GameObject[] views = manager.cameraGos;
+        rig.gameObject.SetActive(false);
+        Object.DestroyImmediate(manager);
+        manager = rig.gameObject.AddComponent<KHS_Script_CameraManager>();
+        manager.cameraGos = views;
+        SetField(manager, "moveDuration", TransitionTime);
+        SetField(choices, "camManager", manager);
+        Time.timeScale = 0f;
+        rig.gameObject.SetActive(true);
+        // Awake/OnEnable have run, but Unity has not called this manager's Start.
+        PSH.PSH_Script_GameSceneDirector.RaiseRetry();
+        yield return WaitForFirstBanner(banner);
+        banner.Complete();
+        yield return WaitForStarterWhilePaused();
+        Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }));
+    }
+
+    [UnityTest]
+    public IEnumerator RetryAndInitialIntroUseTheSameBannerThenStarterOrder()
+    {
+        var banner = MakeStartupBanner();
+        Time.timeScale = 0f;
+        manager.MonitorOn();
+        yield return new WaitForSecondsRealtime(.2f);
+        manager.MonitorOffAfterDialogue("Intro");
+        yield return WaitForFirstBanner(banner);
+        banner.Complete();
+        Assert.That(Time.timeScale, Is.Zero);
+        yield return WaitForStarterWhilePaused();
+        Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }));
+    }
+
+    [UnityTest]
+    public IEnumerator RetryResetDuringMonitorReturnCannotResumeOutgoingScene()
+    {
+        yield return OpenChoices();
+        SetField(manager, "moveDuration", .2f);
+        int resumes = 0;
+        System.Action countResume = () => resumes++;
+        PSH_Script_GameplayInput.Resumed += countResume;
+        try
+        {
+            content.GetComponentInChildren<Button>().onClick.Invoke();
+            Assert.That(Time.timeScale, Is.Zero);
+            KHS_Script_ResetController.RaiseReset();
+            float deadline = Time.realtimeSinceStartup + .45f;
+            while (Time.realtimeSinceStartup < deadline)
+            {
+                Assert.That(Time.timeScale, Is.Zero, "The outgoing camera must never resume the shared clock after retry.");
+                Assert.That(resumes, Is.Zero, "A canceled camera return must not publish a stale Resume event.");
+                Assert.That(IsChoiceOpen, Is.False);
+                yield return null;
+            }
+        }
+        finally { PSH_Script_GameplayInput.Resumed -= countResume; }
+    }
+
+    [UnityTest]
+    public IEnumerator RetryResetDuringBannerCannotOpenAnOutgoingStarter()
+    {
+        var banner = MakeStartupBanner();
+        // Drive the real banner event seam directly so this regression also
+        // exposes HEAD's stale completion, independently of its missing retry entry.
+        banner.StartRoundFunc(0);
+        Assert.That(Time.timeScale, Is.Zero);
+        KHS_Script_ResetController.RaiseReset();
+        banner.Complete();
+        Assert.That(Time.timeScale, Is.Zero, "An outgoing banner completion must not unlock the new run.");
+        for (int frame = 0; frame < 12; frame++)
+        {
+            Assert.That(IsChoiceOpen, Is.False, "An outgoing banner cannot open its starter after retry.");
+            Assert.That(Time.timeScale, Is.Zero);
+            Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }));
+            yield return null;
+        }
+    }
+
+    [UnityTest]
+    public IEnumerator RetryResetDuringIntroReturnCannotStartAnOutgoingBanner()
+    {
+        var banner = MakeStartupBanner();
+        Time.timeScale = 0f;
+        manager.MonitorOn();
+        yield return new WaitForSecondsRealtime(.2f);
+        SetField(manager, "moveDuration", .2f);
+        manager.MonitorOffAfterDialogue("Intro");
+        KHS_Script_ResetController.RaiseReset();
+        float deadline = Time.realtimeSinceStartup + .45f;
+        while (Time.realtimeSinceStartup < deadline)
+        {
+            Assert.That(banner.RequestedRounds, Is.Empty, "A canceled intro return must not start a banner on the outgoing scene.");
+            Assert.That(IsChoiceOpen, Is.False);
+            Assert.That(Time.timeScale, Is.Zero);
+            yield return null;
+        }
+    }
+
+    private KHS_Script_UIImgFunc MakeStartupBanner()
+    {
+        SetField(choices, "starterQueued", false);
+        if (BallARetroPlatform.IsDemoBuild)
+            BallARetroDemoRun.TestCurrent = Make("Demo admission").AddComponent<BallARetroDemoRun>();
+        var banner = Make("Round banner").AddComponent<KHS_Script_UIImgFunc>();
+        banner.SimulateLifecycle = true;
+        return banner;
+    }
+
+    private bool IsChoiceOpen => (bool)typeof(CJS_Script_ChoiceUIController)
+        .GetField("isOpen", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(choices);
+
+    private IEnumerator WaitForFirstBanner(KHS_Script_UIImgFunc banner)
+    {
+        float deadline = Time.realtimeSinceStartup + 2f;
+        while (banner.RequestedRounds.Count == 0 && Time.realtimeSinceStartup < deadline)
+        {
+            Assert.That(IsChoiceOpen, Is.False, "No frame may open the starter before round one.");
+            Assert.That(Time.timeScale, Is.Zero, "Startup must stay paused while waiting for the banner.");
+            yield return null;
+        }
+        Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }), "Retry must request round one exactly once.");
+        Assert.That(banner.IsVisible, Is.True);
+        Assert.That(IsChoiceOpen, Is.False);
+    }
+
+    private IEnumerator WaitForStarterWhilePaused()
+    {
+        float deadline = Time.realtimeSinceStartup + 2f;
+        while (!IsChoiceOpen && Time.realtimeSinceStartup < deadline)
+        {
+            Assert.That(Time.timeScale, Is.Zero, "The banner-to-starter gap must not resume physics.");
+            yield return null;
+        }
+        Assert.That(IsChoiceOpen, Is.True, "Round one must automatically open its first choice in every build.");
+        Assert.That(Time.timeScale, Is.Zero);
+        AssertOnlyCamera(2);
     }
 
     [TestCase(1, 1)]

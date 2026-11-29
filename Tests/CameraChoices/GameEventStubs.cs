@@ -18,6 +18,11 @@ public static class KHS_Script_BallOutController
     public static event Action BallOutEvt;
     public static void RaiseBallOut() => BallOutEvt?.Invoke();
 }
+public static class KHS_Script_ResetController
+{
+    public static event Action OnReset;
+    public static void RaiseReset() => OnReset?.Invoke();
+}
 public class KHS_Script_ScoreManager : MonoBehaviour
 {
     public static KHS_Script_ScoreManager Instance { get; private set; }
@@ -36,9 +41,23 @@ public class KHS_Script_ScoreManager : MonoBehaviour
 public class KHS_Script_UIImgFunc : MonoBehaviour
 {
     public readonly System.Collections.Generic.List<int> RequestedRounds = new System.Collections.Generic.List<int>();
+    public bool SimulateLifecycle;
+    public bool IsVisible { get; private set; }
     public static event Action<bool> RoundUIEvt;
     public static void RaiseRoundUI(bool active) => RoundUIEvt?.Invoke(active);
-    public void StartRoundFunc(int round) => RequestedRounds.Add(round);
+    public void StartRoundFunc(int round)
+    {
+        RequestedRounds.Add(round);
+        if (!SimulateLifecycle) return;
+        IsVisible = true;
+        Time.timeScale = 0f;
+        RoundUIEvt?.Invoke(true);
+    }
+    public void Complete()
+    {
+        IsVisible = false;
+        RoundUIEvt?.Invoke(false);
+    }
 }
 public static class KHS_Script_PortalController
 {
@@ -65,6 +84,7 @@ namespace PSH
     {
         public static event Action NoIntroStartEvt;
         public static event Action<PSH_Script_DialogueUI> OpeningEyeEvt;
+        public static void RaiseRetry() => NoIntroStartEvt?.Invoke();
     }
     public class PSH_Script_DialogueUI : MonoBehaviour
     {

@@ -20,9 +20,6 @@ namespace PSH
         [SerializeField] private GameObject eyeopenOBJ;
         [Tooltip("게임 시작 후 켜질 메인 게임 캔버스 (HUD)")]
 
-        [SerializeField] private int repeatCount = 7;
-        [SerializeField] private float interval = 0.1f; // 반복 주기(초)
-
         [SerializeField]
         // 이 씬의 인트로가 이미 한 번 재생되었는지 확인하는 static 변수
         private static bool hasPlayedIntro = false;
@@ -37,17 +34,30 @@ namespace PSH
 
         private void OnEnable()
         {
+            KHS_Script_ResetController.OnReset += CancelStartup;
             // 인트로 대사가 끝나는 타이밍을 알기 위해 구독
             PSH_Script_DialogueUI.DialogueEvt += HandleDialogueEvent;
         }
 
         private void OnDisable()
         {
+            KHS_Script_ResetController.OnReset -= CancelStartup;
             PSH_Script_DialogueUI.DialogueEvt -= HandleDialogueEvent;
         }
         private void Awake()
         {
             cjsTutorial = UnityEngine.Object.FindFirstObjectByType<CJS_TutorialDirector>();
+            // A fresh/retried game cannot simulate a frame before its first
+            // banner and starter choice. The tutorial owns its own input gate.
+            if (cjsTutorial == null) Time.timeScale = 0f;
+        }
+
+        private void CancelStartup()
+        {
+            StopAllCoroutines();
+            // Eye opening uses unscaled time and normally restores timeScale.
+            // Cancel it before an asynchronous retry can activate its new scene.
+            if (eyeOpenEffect != null) eyeOpenEffect.StopAllCoroutines();
         }
 
         private void Start()
@@ -70,7 +80,7 @@ namespace PSH
             if (hasPlayedIntro)
             {
                 // --- [케이스 1] 인트로 스킵 (재시도 등) ---
-                Debug.Log("[GameSceneDirector] 인트로 스킵 -> 바로 게임 시작");
+                Debug.Log("[GameSceneDirector] Intro skipped; starting round-one presentation");
 
                 // 1. 연출용 오브젝트 정리
                 if (eyeOpenEffect)
@@ -82,7 +92,7 @@ namespace PSH
 
 
                 // 3. 이벤트 전파
-                StartCoroutine(RepeatEventCoroutine());
+                StartCoroutine(StartWithoutIntro());
             }
             else
             {
@@ -111,15 +121,12 @@ namespace PSH
             }
         }
     
-    private IEnumerator RepeatEventCoroutine()
+        private IEnumerator StartWithoutIntro()
         {
-            for (int i = 0; i < repeatCount; i++)
-            {
-                NoIntroStartEvt?.Invoke(); // 이벤트 발생
-                yield return new WaitForSeconds(interval);
-            }
-
-            Debug.Log("이벤트 반복 종료");
+            // All scene Start methods (including banner materials and cameras)
+            // must finish before the single retry-start notification is sent.
+            yield return null;
+            NoIntroStartEvt?.Invoke();
         }
     }
 }

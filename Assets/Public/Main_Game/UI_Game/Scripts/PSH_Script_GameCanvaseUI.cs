@@ -6,7 +6,6 @@ namespace PSH
 {
     // Start is called once before the first execution of Update after the MonoBehaviour is created
 
-        private PSH_Script_SceneLoader sceneLoader;
         [Header("Manager Prefabs")]
         [Tooltip("게임 시작 시 생성할 CursorManager 프리팹")]
         [SerializeField] private GameObject cursorManagerPrefab;
@@ -26,17 +25,8 @@ namespace PSH
 
         }
 
-        private void Start()
-        {
-            sceneLoader = FindFirstObjectByType<PSH_Script_SceneLoader>();
-
-            if (sceneLoader == null)
-            {
-                Debug.LogError("SceneLoader를 찾을 수 없습니다! 씬에 SceneLoader 오브젝트가 있는지 확인하세요.");
-            }
-
-
-        }
+        // The HUD does not own scene loading. Direct gameplay-scene play mode
+        // legitimately has no persistent lobby loader; ResetController handles it.
 }
 
 }

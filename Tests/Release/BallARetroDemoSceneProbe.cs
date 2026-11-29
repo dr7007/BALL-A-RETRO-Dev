@@ -394,6 +394,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             "Real retry action reloads score and run state");
         yield return null; yield return null;
         BindGame();
+        yield return VerifyRoundBanner(1, "-retry");
         yield return WaitFor(() => IsChoiceOpen, "Retry opens its new starter without replaying intro");
         yield return new WaitForSecondsRealtime(2.2f);
         Check(BallARetroDemoRun.Current.PicksTaken == 0 && CJS_Script_ChoiceState.I.Picked.Count == 0
@@ -406,8 +407,8 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(flipper.fliper_Count == originalFlips + 5 && (int)Read(flipper, "fliper_Inital") == originalRoundFlips + 5,
             "Existing flipper support applies once to current and future rounds through actual card and manager");
         yield return new WaitForSecondsRealtime(4);
-        Check(retrySignals == 7 && !IsChoiceOpen && BallARetroDemoRun.Current.PicksTaken == 1,
-            "All seven actual retry signals finish without reopening starter");
+        Check(retrySignals == 1 && !IsChoiceOpen && BallARetroDemoRun.Current.PicksTaken == 1,
+            "A single retry notification starts one banner and starter without reopening either");
         Capture("demo-retry-resumed");
         yield return VerifyPlinkoRound();
         yield return CaptureFailureResult();
@@ -743,10 +744,6 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             .Single(c => ((CJS_ChoiceData)Read(c, "data")).funcIdx == id);
         card.GetComponent<Button>().onClick.Invoke();
         card.GetComponent<Button>().onClick.Invoke();
-        // Retry opens its starter directly; its first banner appears when that
-        // choice returns the camera to gameplay, after the actual card callback.
-        if (gameLoads > 1 && expectedPicks == 1)
-            yield return VerifyRoundBanner(1, "-retry");
         yield return WaitFor(() => !IsChoiceOpen && expectedCamera.isActiveAndEnabled && Time.timeScale == 1,
             "Choice returns to sole gameplay camera without hidden delay", 12);
         Check(ActiveViewCamera() == expectedCamera && !Cursor.visible,

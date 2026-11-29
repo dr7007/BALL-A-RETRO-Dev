@@ -60,6 +60,8 @@ public class KHS_Script_CameraManager : MonoBehaviour
     private bool isRoundFlow = false;
 
     private bool isFirstRound = true;
+    private bool firstRoundQueued;
+    private bool firstRoundBannerActive;
 
 
     // =========================================================
@@ -68,6 +70,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
     private void Start()
     {
+        IsRoundCameraReady = true;
         scoreManager = FindAnyObjectByType<KHS_Script_ScoreManager>();
 
         // 반드시 현재 Main Camera의 실제 초기 자세를 저장
@@ -96,6 +99,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
     private void OnEnable()
     {
+        KHS_Script_ResetController.OnReset += OnRunReset;
         KHS_Script_ScoreManager.Round_Clear += OnRoundClear;
         KHS_Script_ScoreManager.OnGameOver += OnGameEnded;
         KHS_Script_ScoreManager.OnGameClear += OnGameEnded;
@@ -105,12 +109,14 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
 
         PSH_Script_GameSceneDirector.OpeningEyeEvt += MonitorOnBeforeDialogue;
+        PSH_Script_GameSceneDirector.NoIntroStartEvt += OnStartWithoutIntro;
         PSH_Script_DialogueUI.DialogueEvt += MonitorOffAfterDialogue;
     }
 
 
     private void OnDisable()
     {
+        KHS_Script_ResetController.OnReset -= OnRunReset;
         KHS_Script_ScoreManager.Round_Clear -= OnRoundClear;
         KHS_Script_ScoreManager.OnGameOver -= OnGameEnded;
         KHS_Script_ScoreManager.OnGameClear -= OnGameEnded;
@@ -119,6 +125,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
         KHS_Script_PlincoFunction.ReturnPortalEvt -= MainCamOn;
 
         PSH_Script_GameSceneDirector.OpeningEyeEvt -= MonitorOnBeforeDialogue;
+        PSH_Script_GameSceneDirector.NoIntroStartEvt -= OnStartWithoutIntro;
         PSH_Script_DialogueUI.DialogueEvt -= MonitorOffAfterDialogue;
     }
 
@@ -149,6 +156,15 @@ public class KHS_Script_CameraManager : MonoBehaviour
     }
 
     void OnGameEnded() => gameEnded = true;
+
+    private void OnRunReset()
+    {
+        // Async scene loading can overlap an unscaled camera/banner callback.
+        // The outgoing scene must never reopen choices or resume the new run.
+        gameEnded = true;
+        StopAllCoroutines();
+        moveCoroutine = null;
+    }
 
     // =========================================================
     // Monitor ON
@@ -334,6 +350,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
     {
         if (str == "Intro")
         {
+            Time.timeScale = 0f;
             MonitorOff();
         }
     }
@@ -360,6 +377,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
     public void MonitorOnBeforeDialogue(PSH_Script_DialogueUI dialogueUI)
     {
         if (gameEnded) return;
+        Time.timeScale = 0f;
         Cursor.visible = true;
 
         Cursor.lockState = CursorLockMode.None;
@@ -433,25 +451,41 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
         if (isFirstRound)
         {
-            isFirstRound = false;
-
-
-            var roundUI = FindAnyObjectByType<KHS_Script_UIImgFunc>();
-
-
-            if (roundUI != null)
-            {
-                roundUI.StartRoundFunc(scoreManager.RoundRespone() - 1);
-            }
-            else if (resumeGameplay) PSH_Script_GameplayInput.Resume();
-
-
+            if (!BeginFirstRound() && resumeGameplay) PSH_Script_GameplayInput.Resume();
             return;
         }
 
 
         if (resumeGameplay) PSH_Script_GameplayInput.Resume();
         RoundStartEvt?.Invoke();
+    }
+
+    private void OnStartWithoutIntro()
+    {
+        if (!isFirstRound || firstRoundQueued || gameEnded) return;
+        firstRoundQueued = true;
+        Time.timeScale = 0f;
+        StartCoroutine(StartFirstRoundWhenReady());
+    }
+
+    private IEnumerator StartFirstRoundWhenReady()
+    {
+        // Also tolerate a retry notification received before this manager's Start.
+        yield return null;
+        firstRoundQueued = false;
+        BeginFirstRound();
+    }
+
+    private bool BeginFirstRound()
+    {
+        if (!isFirstRound || gameEnded) return false;
+        isFirstRound = false;
+        var roundUI = FindAnyObjectByType<KHS_Script_UIImgFunc>();
+        if (roundUI == null) return false;
+        firstRoundBannerActive = true;
+        Time.timeScale = 0f;
+        roundUI.StartRoundFunc(scoreManager.RoundRespone() - 1);
+        return true;
     }
 
 
@@ -560,6 +594,14 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
     private void OnRoundUIEvent(bool isActive)
     {
+        if (gameEnded) return;
+        if (!isActive && firstRoundBannerActive)
+        {
+            firstRoundBannerActive = false;
+            // ChoiceUI opens the starter synchronously from this same event.
+            // Do not expose even one resumed frame between banner and choice.
+            return;
+        }
         if (!isActive && isRoundFlow)
         {
             Debug.Log("[Camera] Round UI 종료");
@@ -591,6 +633,6 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
 
         // 최초 Round UI 종료
-        if (!isActive && !gameEnded) PSH_Script_GameplayInput.Resume();
+        if (!isActive && !gameEnded && !monitorActive) PSH_Script_GameplayInput.Resume();
     }
 }

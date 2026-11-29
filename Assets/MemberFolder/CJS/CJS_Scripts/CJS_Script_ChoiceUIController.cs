@@ -56,6 +56,7 @@ public class CJS_Script_ChoiceUIController : MonoBehaviour
 
     void OnEnable()
     {
+        KHS_Script_ResetController.OnReset += OnGameEnded;
         LocalizationSettings.SelectedLocaleChanged += RefreshLanguage;
         UpdateRerollUI();
         if (btnReroll != null) btnReroll.onClick.AddListener(OnClickReroll);
@@ -64,11 +65,11 @@ public class CJS_Script_ChoiceUIController : MonoBehaviour
         KHS_Script_ScoreManager.OnGameClear += OnGameEnded;
         KHS_Script_ScoreManager.OnGameOver += OnGameEnded;
         KHS_Script_UIImgFunc.RoundUIEvt += OnRoundBanner;
-        PSH_Script_GameSceneDirector.NoIntroStartEvt += QueueDemoStarter;
     }
 
     void OnDisable()
     {
+        KHS_Script_ResetController.OnReset -= OnGameEnded;
         LocalizationSettings.SelectedLocaleChanged -= RefreshLanguage;
         if (btnReroll != null) btnReroll.onClick.RemoveListener(OnClickReroll);
         if (btnSkip != null) btnSkip.onClick.RemoveListener(OnClickSkip);
@@ -76,7 +77,6 @@ public class CJS_Script_ChoiceUIController : MonoBehaviour
         KHS_Script_ScoreManager.OnGameClear -= OnGameEnded;
         KHS_Script_ScoreManager.OnGameOver -= OnGameEnded;
         KHS_Script_UIImgFunc.RoundUIEvt -= OnRoundBanner;
-        PSH_Script_GameSceneDirector.NoIntroStartEvt -= QueueDemoStarter;
     }
 
     void Awake()
@@ -316,23 +316,15 @@ public class CJS_Script_ChoiceUIController : MonoBehaviour
 
     private void OnRoundBanner(bool open)
     {
-        if (!open && CurrentRound() == 1) QueueDemoStarter();
+        if (!open && CurrentRound() == 1) OpenStarter();
     }
 
-    private void QueueDemoStarter()
+    private void OpenStarter()
     {
-        if (!BallARetroPlatform.IsDemoBuild || starterQueued || gameEnded) return;
+        if (starterQueued || gameEnded) return;
         starterQueued = true;
-        StartCoroutine(OpenDemoStarter());
-    }
-
-    private IEnumerator OpenDemoStarter()
-    {
-        // Finish the banner's own Resume callbacks and all Start methods first.
-        yield return null;
-        yield return null;
-        var demo = BallARetroDemoRun.Current;
-        if (demo == null || !demo.IsEnabled || !demo.CanChoose(1)) yield break;
+        // Both build modes use banner -> starter -> camera return -> gameplay.
+        // Opening in this callback keeps physics paused across the handoff.
         ShowChoices();
         if (isOpen) camManager?.MonitorOnButton();
     }

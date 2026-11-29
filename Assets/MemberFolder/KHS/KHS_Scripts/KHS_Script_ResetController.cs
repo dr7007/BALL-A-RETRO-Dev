@@ -75,13 +75,18 @@ public class KHS_Script_ResetController : MonoBehaviour
 
     public void GameResetFunc()
     {
-        Time.timeScale = 1f;
+        // Scene loading is unscaled. Keep the outgoing ball/input stopped until
+        // the new scene finishes its round-one banner and starter selection.
+        Time.timeScale = 0f;
 
         CJS_Script_ChoiceState.I?.ResetForNewRun();
 
         OnReset?.Invoke();
         Debug.Log("[Reset] Reload GameScene");
-        PSH_Script_SceneLoader.Instance.LoadSceneAsyncByName(gameSceneName, false);
+        if (PSH_Script_SceneLoader.Instance != null)
+            PSH_Script_SceneLoader.Instance.LoadSceneAsyncByName(gameSceneName, false);
+        else
+            SceneManager.LoadScene(gameSceneName);
     }
 
     public void GameGoToLobbyFunc()

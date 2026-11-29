@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$OutputRoot,
     [switch]$Baseline,
+    [switch]$DemoStartup,
     [string]$UnityPath = 'C:\Program Files\Unity\Hub\Editor\6000.0.60f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
@@ -62,8 +63,12 @@ Copy-Item -LiteralPath "$PSScriptRoot/CameraChoicesTests.cs" -Destination "$outp
 Copy-Item -LiteralPath "$sourceRoot/Assets/TextMesh Pro" -Destination "$outputPath/Assets/TextMesh Pro" -Recurse
 @{ name = 'BallARetro.CameraChoicesUnderTest'; references = @('UnityEngine.UI', 'Unity.TextMeshPro', 'Unity.Localization') } | ConvertTo-Json | Set-Content -LiteralPath "$outputPath/Assets/Runtime/CameraChoicesUnderTest.asmdef" -Encoding utf8
 @{ name = 'BallARetro.CameraChoicesTests'; references = @('BallARetro.CameraChoicesUnderTest', 'UnityEngine.UI', 'Unity.TextMeshPro', 'Unity.Localization'); optionalUnityReferences = @('TestAssemblies'); autoReferenced = $false } | ConvertTo-Json | Set-Content -LiteralPath "$outputPath/Assets/Tests/CameraChoicesTests.asmdef" -Encoding utf8
+if ($DemoStartup) {
+    '-define:BALLARETRO_STEAM;BALLARETRO_DEMO' | Set-Content -LiteralPath "$outputPath/Assets/csc.rsp" -Encoding utf8
+}
 
-$arguments = @('-batchmode', '-nographics', '-projectPath', "`"$outputPath`"", '-runTests', '-testPlatform', 'PlayMode', '-testFilter', 'CameraChoicesTests', '-testResults', "`"$outputPath/results.xml`"", '-logFile', "`"$outputPath/unity.log`"")
+$testFilter = if ($DemoStartup) { 'CameraChoicesTests.Retry' } else { 'CameraChoicesTests' }
+$arguments = @('-batchmode', '-nographics', '-projectPath', "`"$outputPath`"", '-runTests', '-testPlatform', 'PlayMode', '-testFilter', $testFilter, '-testResults', "`"$outputPath/results.xml`"", '-logFile', "`"$outputPath/unity.log`"")
 $process = Start-Process -FilePath $UnityPath -ArgumentList $arguments -WindowStyle Hidden -PassThru
 Write-Output "Test project: $outputPath; Unity process: $($process.Id)"
 $process.WaitForExit()
