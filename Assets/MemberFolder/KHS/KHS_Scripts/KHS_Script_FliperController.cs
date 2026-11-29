@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 public class KHS_Script_FliperController : MonoBehaviour
@@ -24,6 +25,7 @@ public class KHS_Script_FliperController : MonoBehaviour
 
     // 마지막 한 번의 플리퍼 동작을 보장하기 위한 상태값
     private bool lastFlipperActive = false;
+    private readonly HashSet<YJ_Script_Flipper> lastActiveFlippers = new HashSet<YJ_Script_Flipper>();
     private float lastFlipperEndTime = 0f;
     [SerializeField] 
     private float lastFlipperActiveDuration = 0.75f; // 마지막 한 번 유지시간 (0.25초 정도 추천)
@@ -51,6 +53,13 @@ public class KHS_Script_FliperController : MonoBehaviour
         {
             if (fliper_Count == 1)
             {
+                // 마지막 사용 시 누르고 있던 플리퍼만 동작을 끝까지 보장한다.
+                lastActiveFlippers.Clear();
+                foreach (var flipper in flippers)
+                {
+                    if (Input.GetKey(flipper.inputKey))
+                        lastActiveFlippers.Add(flipper);
+                }
                 lastFlipperActive = true;
                 lastFlipperEndTime = Time.time + lastFlipperActiveDuration;
                 fliper_Count--;
@@ -96,6 +105,7 @@ public class KHS_Script_FliperController : MonoBehaviour
         fliper_Count = fliper_Inital;
         FliperCountChangeEvt?.Invoke();
         lastFlipperActive = false;
+        lastActiveFlippers.Clear();
     }
 
     private void Start()
@@ -114,10 +124,17 @@ public class KHS_Script_FliperController : MonoBehaviour
 
     private void Update()
     {
+        if (lastFlipperActive && Time.time >= lastFlipperEndTime)
+        {
+            lastFlipperActive = false;
+            lastActiveFlippers.Clear();
+        }
+
         // 지정한 키 입력을 감지
         foreach (var flipper in flippers)
         {
-            if (flipper.rigidbody != null && (fliper_Count > 0 || lastFlipperActive))
+            bool keepLastUseActive = lastFlipperActive && lastActiveFlippers.Contains(flipper);
+            if (flipper.rigidbody != null && (fliper_Count > 0 || keepLastUseActive))
             {
                 if (Input.GetKeyDown(flipper.inputKey))
                 {
@@ -126,31 +143,14 @@ public class KHS_Script_FliperController : MonoBehaviour
                         OnFlipperPressed?.Invoke(flipper.inputKey);
                 }
 
-                if (Input.GetKey(flipper.inputKey))
-                {
-                    flipper.isPressed = true;
-                    flipper.invisibleCollider.isTrigger = false;
-                }
-
                 if (Input.GetKeyUp(flipper.inputKey))
                 {
-                    flipper.isPressed = false;
-                    flipper.invisibleCollider.isTrigger = true;
                     OnAnyFlipperRelease?.Invoke();
                 }
 
-                // 마지막 한 번 강제 활성 유지
-                if (lastFlipperActive && Time.time < lastFlipperEndTime)
-                {
-                    flipper.isPressed = true;
-                    flipper.invisibleCollider.isTrigger = false;
-                }
-                else if (lastFlipperActive && Time.time >= lastFlipperEndTime)
-                {
-                    lastFlipperActive = false;
-                    flipper.isPressed = false;
-                    flipper.invisibleCollider.isTrigger = true;
-                }
+                // 마지막 사용에 참여한 플리퍼만 활성 유지
+                flipper.isPressed = Input.GetKey(flipper.inputKey) || keepLastUseActive;
+                flipper.invisibleCollider.isTrigger = !flipper.isPressed;
             }
             else
             {
