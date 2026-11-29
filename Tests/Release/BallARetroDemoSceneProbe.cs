@@ -96,6 +96,8 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     int roundBannerSerial;
     Vector3 roundBallPosition;
     Transform roundBallParent;
+    bool observeRouletteReturn;
+    int rouletteReturnFrameSamples, rouletteRevisitFrames, rouletteEarlyResumeFrames;
     readonly RunTimingEvidence runTiming = new();
     CJS_Script_ChoiceUIController choices;
     KHS_Script_CameraManager cameras;
@@ -174,8 +176,18 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     }
     void Update()
     {
+        ObserveRouletteReturnFrame();
         if (!finished && Time.realtimeSinceStartup - started > 210)
         { errors.Add("Demo full scene flow timed out."); Finish(); }
+    }
+    void LateUpdate() => ObserveRouletteReturnFrame();
+    void ObserveRouletteReturnFrame()
+    {
+        if (!observeRouletteReturn || cameras == null) return;
+        rouletteReturnFrameSamples++;
+        if (cameras.cameraGos[3].GetComponent<Camera>().isActiveAndEnabled) rouletteRevisitFrames++;
+        if (Time.timeScale > 0 && !cameras.cameraGos[0].GetComponent<Camera>().isActiveAndEnabled)
+            rouletteEarlyResumeFrames++;
     }
     IEnumerator Guarded()
     {
@@ -327,8 +339,13 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             CheckChoiceView("round " + targetRound);
             CheckBonusBallUnchanged(bonusName + " choice", bonusBallPosition, bonusBallParent);
             int selectedId = targetRound == 2 ? 7 : 5;
-            yield return Pick(selectedId, targetRound, bonusCamera);
-            CheckBonusBallUnchanged(bonusName + " resumed", bonusBallPosition, bonusBallParent);
+            if (targetRound == 2)
+            {
+                yield return Pick(selectedId, targetRound, bonusCamera);
+                CheckBonusBallUnchanged(bonusName + " resumed", bonusBallPosition, bonusBallParent);
+            }
+            else
+                yield return VerifyRouletteChoiceReturn(selectedId, targetRound);
             var roller = (CJS_Script_ChoiceRoller)Read(choices, "rollerBehaviour");
             Check(roller.allChoices.Where(c => c.funcIdx == selectedId).All(c => !c.isEnabled),
                 "Actual one-time effect " + selectedId + " removes its source card after the real selection callback");
@@ -367,16 +384,6 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
                         "Actual upper-floor exit rail releases the ball before another bonus trip", 12);
                     ball.GetComponent<Rigidbody>().isKinematic = true;
                 }
-            }
-            else
-            {
-                var wheel = Object.FindFirstObjectByType<YJ_Script_RoulettePhysicsController>();
-                yield return WaitFor(() => !wheel.GetComponent<MeshCollider>().enabled,
-                    "Actual roulette resumes its pending plate release after choice return", 5);
-                Check(ActiveViewCamera() == bonusCamera && ball.gameObject.activeInHierarchy,
-                    "Roulette remains visible while the resumed wheel releases its ball");
-                cameras.MainCamOn();
-                ball.transform.position = (Vector3)Read(ball, "initBallPos");
             }
         }
         Check(BallARetroDemoRun.Current.PicksTaken == 3 && CJS_Script_ChoiceState.I.Picked.Count == 3,
@@ -536,6 +543,76 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
                 + ", active=" + ball.gameObject.activeInHierarchy + "]");
         Check(Object.FindObjectsByType<YJ_Script_BallController>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length == 1,
             stage + ": round presentation never duplicates the gameplay ball");
+    }
+
+    IEnumerator VerifyRouletteChoiceReturn(int selectedId, int expectedRound)
+    {
+        var wheel = Object.FindFirstObjectByType<YJ_Script_RoulettePhysicsController>();
+        var returnTrigger = (KHS_Script_PlincoFunction)Read(wheel, "returnTrigger");
+        Check(returnTrigger != null && returnTrigger.ScoreMulti_Response() == 1,
+            "Actual roulette references its own settled-result return trigger");
+        var exit = (KHS_Script_PortalController)Read(returnTrigger, "portalCon");
+        Check(exit != null && exit.name == "Portal_E(ExitOnly)",
+            "Roulette result return is wired to the authored main-table exit");
+        var body = ball.GetComponent<Rigidbody>();
+        Camera mainCamera = cameras.cameraGos[0].GetComponent<Camera>();
+        int settledScore = score.curScore, ballCredits = ball.GetBallCount();
+        bool resumeObserved = false, resumedDynamic = false, resumedOnMain = false;
+        Vector3 resumedPosition = Vector3.zero;
+        Action holdAfterResume = () => {
+            resumeObserved = true;
+            resumedDynamic = !body.isKinematic;
+            resumedOnMain = mainCamera.isActiveAndEnabled && Time.timeScale == 1;
+            resumedPosition = ball.transform.position;
+            // Observe the real physics restoration first, then hold the ball for
+            // the stale-coroutine audit so ordinary bumper/drain contacts cannot
+            // alter the score or ball credits under test.
+            body.isKinematic = true;
+        };
+        rouletteReturnFrameSamples = rouletteRevisitFrames = rouletteEarlyResumeFrames = 0;
+        observeRouletteReturn = true;
+        KHS_Script_CameraManager.RoundStartEvt += holdAfterResume;
+        try
+        {
+            yield return Pick(selectedId, expectedRound, mainCamera, () => {
+                Check(Time.timeScale == 0 && ActiveViewCamera() == cameras.cameraGos[2].GetComponent<Camera>(),
+                    "Roulette transfer occurs behind the choice camera while gameplay remains paused");
+                Check(ball.gameObject.activeInHierarchy && !body.isKinematic
+                    && ball.transform.parent == (Transform)Read(ball, "originParent")
+                    && (body.constraints & RigidbodyConstraints.FreezePositionY) != 0
+                    && Vector3.Distance(ball.transform.position, exit.transform.position) < .001f,
+                    "Settled roulette returns the same visible ball to the main exit with parent and 2D physics restored");
+                Vector2 speeds = (Vector2)Read(returnTrigger, "randomSpeedRange");
+                Check(body.linearVelocity.magnitude >= speeds.x - .01f
+                    && body.linearVelocity.magnitude <= speeds.y + .01f && !exit.isActivated,
+                    "Roulette return preserves authored ejection speed and portal re-entry cooldown");
+                Check(score.curScore == settledScore && ball.GetBallCount() == ballCredits,
+                    "Immediate roulette return awards no second result and consumes no ball credit");
+            });
+            Check(resumeObserved && resumedDynamic && resumedOnMain
+                && Vector3.Distance(resumedPosition, exit.transform.position) < .01f,
+                "Gameplay resumes with a dynamic ball at the main exit only after the main camera arrives");
+            // The old result coroutine would hide its plate two scaled seconds
+            // after resuming. Leave enough time to detect that stale continuation.
+            yield return new WaitForSeconds(2.3f);
+            Check(wheel.GetComponent<MeshRenderer>().enabled && wheel.GetComponent<MeshCollider>().enabled
+                && ((MeshRenderer)Read(wheel, "numberRenderer")).enabled
+                && !(bool)Read(wheel, "isSlowingDown") && Read(wheel, "capturedBall") == null,
+                "Completed roulette stays reset with its plate restored and no delayed release left running");
+            Check(rouletteReturnFrameSamples > 0 && rouletteRevisitFrames == 0 && rouletteEarlyResumeFrames == 0,
+                "Roulette choice return never revisits the bonus camera or resumes before main arrival across "
+                    + rouletteReturnFrameSamples + " Update/LateUpdate samples");
+            Check(score.curScore == settledScore && ball.GetBallCount() == ballCredits && !score.HasEnded,
+                "Settled roulette score and ball credits remain unchanged after the old release deadline");
+            Check(Object.FindObjectsByType<YJ_Script_BallController>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length == 1,
+                "Roulette main-table return never duplicates the gameplay ball");
+            Capture("demo-roulette-direct-main-return");
+        }
+        finally
+        {
+            observeRouletteReturn = false;
+            KHS_Script_CameraManager.RoundStartEvt -= holdAfterResume;
+        }
     }
 
     IEnumerator VerifyPlinkoRound()
@@ -738,13 +815,14 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(drawer != null && !drawer.IsOpen && !drawer.TryTogglePanel(),
             stage + ": Tab cannot open history behind an active choice screen");
     }
-    IEnumerator Pick(int id, int expectedPicks, Camera expectedCamera = null)
+    IEnumerator Pick(int id, int expectedPicks, Camera expectedCamera = null, Action afterSelection = null)
     {
         expectedCamera = expectedCamera != null ? expectedCamera : cameras.cameraGos[0].GetComponent<Camera>();
         var card = ((List<CJS_Script_ChoiceCard>)Read(choices, "liveCards"))
             .Single(c => ((CJS_ChoiceData)Read(c, "data")).funcIdx == id);
         card.GetComponent<Button>().onClick.Invoke();
         card.GetComponent<Button>().onClick.Invoke();
+        afterSelection?.Invoke();
         yield return WaitFor(() => !IsChoiceOpen && expectedCamera.isActiveAndEnabled && Time.timeScale == 1,
             "Choice returns to sole gameplay camera without hidden delay", 12);
         Check(ActiveViewCamera() == expectedCamera && !Cursor.visible,

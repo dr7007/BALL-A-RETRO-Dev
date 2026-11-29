@@ -8,6 +8,19 @@ public class YJ_Script_BallController : MonoBehaviour
     public int Credits = 1;
     public int GetBallCount() => Credits;
 }
+public class YJ_Script_RoulettePhysicsController : MonoBehaviour
+{
+    public bool CompleteResult;
+    public int Calls;
+    public Action OnComplete;
+    public bool TryCompleteRoundReturn()
+    {
+        Calls++;
+        if (!CompleteResult) return false;
+        OnComplete?.Invoke();
+        return true;
+    }
+}
 public static class KHS_Script_PlungerController
 {
     public static event Action OnBallLaunched;

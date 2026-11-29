@@ -12,6 +12,7 @@ public class RouletteFlowTests
     KHS_Script_ScoreManager score;
     YJ_Script_BallController ball;
     YJ_Script_RoulettePhysicsController roulette;
+    KHS_Script_PlincoFunction returnTrigger;
     MeshRenderer plate, numbers;
     MeshCollider collider;
     float previousTimeScale;
@@ -31,6 +32,8 @@ public class RouletteFlowTests
         numberObject.transform.SetParent(wheel.transform, false);
         numbers = numberObject.AddComponent<MeshRenderer>();
         roulette = wheel.AddComponent<YJ_Script_RoulettePhysicsController>();
+        returnTrigger = Make("Roulette return trigger").AddComponent<KHS_Script_PlincoFunction>();
+        SetReturnTrigger(returnTrigger);
         typeof(YJ_Script_RoulettePhysicsController).GetField("numberRenderer", BindingFlags.Instance | BindingFlags.NonPublic)
             .SetValue(roulette, numbers);
         roulette.greenSlotNumbers = new List<int> { 0 };
@@ -146,6 +149,127 @@ public class RouletteFlowTests
         yield return WaitFor(() => score.Calls == 2, 1);
         Assert.That(score.Total, Is.EqualTo(1800), "Interrupted result 36 must not leak into later spins.");
         roulette.ResetRoulette();
+    }
+
+    [UnityTest]
+    public IEnumerator UnsettledSpinCannotBeSkippedByRoundReturn()
+    {
+        roulette.stopDuration = .2f;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(7);
+        Assert.That(TryCompleteRoundReturn(), Is.False);
+        Assert.That(returnTrigger.Calls, Is.Zero);
+        yield return WaitFor(() => score.Calls == 1, 1);
+        Assert.That(score.Total, Is.EqualTo(700), "A rejected shortcut must leave the pending result intact.");
+        roulette.ResetRoulette();
+    }
+
+    [UnityTest]
+    public IEnumerator SettledRoundReturnsOnceWhilePausedAndCancelsDelayedPlateRelease()
+    {
+        score.AfterScore = () => Time.timeScale = 0;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(36);
+        yield return WaitFor(() => score.Calls == 1, 1);
+        Assert.That(TryCompleteRoundReturn(), Is.True);
+        Assert.That(Time.timeScale, Is.Zero, "Returning the ball must not resume gameplay before the camera arrives.");
+        Assert.That(returnTrigger.ReturnedBall, Is.SameAs(ball));
+        Assert.That(ball.transform.position, Is.EqualTo(returnTrigger.ExitPosition));
+        Assert.That(TryCompleteRoundReturn(), Is.False, "Repeated selection callbacks must not teleport again.");
+        Assert.That(returnTrigger.Calls, Is.EqualTo(1));
+        Assert.That(ball.Releases, Is.Zero, "A returned ball must not be released back into the roulette.");
+        AssertPlate(true);
+        Time.timeScale = 1;
+        yield return new WaitForSeconds(2.25f);
+        AssertPlate(true);
+        Assert.That(score.Calls, Is.EqualTo(1));
+        Assert.That(score.Total, Is.EqualTo(3600));
+        KHS_Script_BallOutController.Drain();
+        Assert.That(ball.Releases, Is.Zero, "The wheel must relinquish ownership after the shortcut.");
+
+        score.AfterScore = null;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(7);
+        yield return WaitFor(() => score.Calls == 2, 1);
+        Assert.That(score.Total, Is.EqualTo(4300), "The next roulette visit must not retain the settled slot.");
+        roulette.ResetRoulette();
+    }
+
+    [UnityTest]
+    public IEnumerator FailedReturnKeepsBallAndNaturalReleaseSequence()
+    {
+        score.AfterScore = () => Time.timeScale = 0;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(11);
+        yield return WaitFor(() => score.Calls == 1, 1);
+        returnTrigger.CanReturn = false;
+        Vector3 position = ball.transform.position;
+        Assert.That(TryCompleteRoundReturn(), Is.False);
+        Assert.That(ball.transform.position, Is.EqualTo(position));
+        AssertPlate(true);
+        Time.timeScale = 1;
+        yield return WaitFor(() => !plate.enabled, 2.5f);
+        AssertPlate(false);
+        Assert.That(TryCompleteRoundReturn(), Is.False, "A wheel that already dropped the ball no longer owns its return.");
+        Assert.That(returnTrigger.Calls, Is.EqualTo(1));
+        Assert.That(score.Calls, Is.EqualTo(1));
+        roulette.ResetRoulette();
+    }
+
+    [UnityTest]
+    public IEnumerator MissingReturnTriggerDoesNotConsumeSettledResult()
+    {
+        score.AfterScore = () => Time.timeScale = 0;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(7);
+        yield return WaitFor(() => score.Calls == 1, 1);
+        SetReturnTrigger(null);
+        Assert.That(TryCompleteRoundReturn(), Is.False);
+        AssertPlate(true);
+        SetReturnTrigger(returnTrigger);
+        Assert.That(TryCompleteRoundReturn(), Is.True);
+        Assert.That(returnTrigger.Calls, Is.EqualTo(1));
+        Assert.That(score.Calls, Is.EqualTo(1));
+    }
+
+    [UnityTest]
+    public IEnumerator ResetClearsSettledReturnOwnership()
+    {
+        score.AfterScore = () => Time.timeScale = 0;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(7);
+        yield return WaitFor(() => score.Calls == 1, 1);
+        roulette.ResetRoulette();
+        Assert.That(TryCompleteRoundReturn(), Is.False);
+        Assert.That(returnTrigger.Calls, Is.Zero);
+        Assert.That(ball.Releases, Is.EqualTo(1));
+        AssertPlate(true);
+    }
+
+    [UnityTest]
+    public IEnumerator DisableClearsSettledReturnOwnershipWithoutReleasingAnotherOwnersBall()
+    {
+        score.AfterScore = () => Time.timeScale = 0;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(7);
+        yield return WaitFor(() => score.Calls == 1, 1);
+        roulette.gameObject.SetActive(false);
+        roulette.gameObject.SetActive(true);
+        Assert.That(TryCompleteRoundReturn(), Is.False);
+        Assert.That(returnTrigger.Calls, Is.Zero);
+        Assert.That(ball.Releases, Is.Zero);
+        AssertPlate(true);
+    }
+
+    void SetReturnTrigger(KHS_Script_PlincoFunction trigger)
+        => typeof(YJ_Script_RoulettePhysicsController).GetField("returnTrigger", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.SetValue(roulette, trigger);
+
+    bool TryCompleteRoundReturn()
+    {
+        var method = typeof(YJ_Script_RoulettePhysicsController).GetMethod("TryCompleteRoundReturn");
+        Assert.That(method, Is.Not.Null, "Settled roulette requires a score-free round return operation.");
+        return (bool)method.Invoke(roulette, null);
     }
 
     void AssertPlate(bool enabled)

@@ -291,7 +291,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
     public void MonitorOff()
     {
-        if (!monitorActive || monitorReturning)
+        if (!monitorActive || monitorReturning || gameEnded)
             return;
 
         monitorReturning = true;
@@ -312,6 +312,19 @@ public class KHS_Script_CameraManager : MonoBehaviour
         // -----------------------------------------------------
         // 3. 어디로 돌아갈지 결정
         // -----------------------------------------------------
+
+        if (isRoundCameraReturning && monitorReturnCameraIndex == 3 && monitorExternalCamera == null)
+        {
+            var roulette = FindAnyObjectByType<YJ_Script_RoulettePhysicsController>();
+            if (roulette != null && roulette.TryCompleteRoundReturn())
+            {
+                // The ball is safely at the main exit before the camera moves.
+                // Unsettled roulette, Plinko and the upper floor keep their view.
+                monitorReturnCameraIndex = 0;
+                monitorReturnPos = cameraGos[0].transform.position;
+                monitorReturnRot = cameraGos[0].transform.rotation;
+            }
+        }
 
         Vector3 returnPos;
         Quaternion returnRot;

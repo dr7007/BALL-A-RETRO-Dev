@@ -89,10 +89,44 @@ public class KHS_Script_PlincoFunction : MonoBehaviour
         yield return new WaitForSeconds(1f);
         ReturnPortalEvt?.Invoke();
         yield return new WaitForSeconds(2f);
-        portalCon.PortalTempUnactive();
-
         Rigidbody rb = other.GetComponent<Rigidbody>();
-        other.transform.position = portalCon.transform.position;
+        EjectBall(rb);
+        if (ownsSettlement)
+        {
+            ownsSettlement = false;
+            scoreManager.EndBonusSettlement();
+            settlement = null;
+        }
+    }
+
+    public bool TryReturnSettledBall(YJ_Script_BallController ball)
+    {
+        // Used only by a settled roulette result during its round-choice return.
+        // Reuse the authored exit and launch settings without multiplying score.
+        if (ball == null || portalCon == null || !isActiveAndEnabled) return false;
+        var rb = ball.GetComponent<Rigidbody>();
+        if (rb == null) return false;
+
+        if (settlement != null) StopCoroutine(settlement);
+        settlement = null;
+        if (ownsSettlement)
+        {
+            ownsSettlement = false;
+            scoreManager.EndBonusSettlement();
+        }
+        ball.SetControlMode(YJ_Script_BallController.ControlMode.Pinball);
+        ball.ReleaseAndUnparent();
+        ball.gameObject.SetActive(true);
+        rb.angularVelocity = Vector3.zero;
+        EjectBall(rb);
+        ReturnPortalEvt?.Invoke();
+        return true;
+    }
+
+    private void EjectBall(Rigidbody rb)
+    {
+        portalCon.PortalTempUnactive();
+        rb.transform.position = portalCon.transform.position;
 
         Vector3 baseDir = portalCon.transform.right;
 
@@ -109,12 +143,6 @@ public class KHS_Script_PlincoFunction : MonoBehaviour
         rb.isKinematic = false;
         // 최종 적용
         rb.linearVelocity = randomDir.normalized * randomSpeed;
-        if (ownsSettlement)
-        {
-            ownsSettlement = false;
-            scoreManager.EndBonusSettlement();
-            settlement = null;
-        }
     }
     public int ScoreMulti_Response()
     {

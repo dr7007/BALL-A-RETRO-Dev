@@ -39,6 +39,9 @@ public class YJ_Script_RoulettePhysicsController : MonoBehaviour
     private MeshRenderer plateRenderer;
     [SerializeField]
     private MeshRenderer numberRenderer;
+    [SerializeField]
+    private KHS_Script_PlincoFunction returnTrigger;
+    private bool resultSettled;
     private MeshCollider plateCollider;
     private bool plateRendererEnabled;
     private bool numberRendererEnabled;
@@ -78,6 +81,7 @@ public class YJ_Script_RoulettePhysicsController : MonoBehaviour
     {
         StopAllCoroutines();
         isSlowingDown = false;
+        resultSettled = false;
         lastKnownSlotNumber = -1;
         RestorePlate();
 
@@ -111,10 +115,22 @@ public class YJ_Script_RoulettePhysicsController : MonoBehaviour
         if (isSlowingDown) return;
 
         isSlowingDown = true;
+        resultSettled = false;
 
         capturedBall = ball;
 
         StartCoroutine(SlowDownAndStop());
+    }
+
+    public bool TryCompleteRoundReturn()
+    {
+        // The awarded result has already been shown by the round banner. While
+        // choices cover the screen, finish the return without replaying the drop.
+        if (!resultSettled || capturedBall == null || returnTrigger == null
+            || !returnTrigger.TryReturnSettledBall(capturedBall)) return false;
+
+        ResetSequence(false);
+        return true;
     }
 
     public void UpdateCurrentSlot(int number)
@@ -164,6 +180,8 @@ public class YJ_Script_RoulettePhysicsController : MonoBehaviour
         Debug.Log($"--- 룰렛 결과: {lastKnownSlotNumber} ({resultColor}) ---");
         //OnRouletteResult?.Invoke(lastKnownSlotNumber, resultColor);
 
+        // AddScore can synchronously start a round transition.
+        resultSettled = true;
         scoreManager.AddScore(lastKnownSlotNumber * 100); // 룰렛 숫자의 100배를 기존 스코어에 더함(로그라이크 선택지로 변형 가능)
 
         // 점수 계산 후 2초 대기
@@ -175,6 +193,7 @@ public class YJ_Script_RoulettePhysicsController : MonoBehaviour
         if (plateCollider != null) plateCollider.enabled = false;
 
         capturedBall = null; // 공 추적 중지
+        resultSettled = false;
         yield return new WaitForSeconds(5.0f);
 
         Debug.Log("룰렛 판 다시 생성.");

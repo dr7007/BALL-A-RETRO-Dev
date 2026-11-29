@@ -336,16 +336,117 @@ public class CameraChoicesTests
     public IEnumerator PlincoRoundChoiceReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(1, false);
 
     [UnityTest]
-    public IEnumerator RouletteRoundChoiceReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(3, false);
+    public IEnumerator RouletteWithoutSettlementChoiceReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(3, false);
 
     [UnityTest]
     public IEnumerator PlincoRoundSkipReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(1, true);
 
     [UnityTest]
-    public IEnumerator RouletteRoundSkipReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(3, true);
+    public IEnumerator RouletteWithoutSettlementSkipReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(3, true);
+
+    [UnityTest]
+    public IEnumerator SettledRouletteRoundPickReturnsDirectlyToMain() => SettledRouletteRoundReturnsToMain(false);
+
+    [UnityTest]
+    public IEnumerator SettledRouletteRoundSkipReturnsDirectlyToMain() => SettledRouletteRoundReturnsToMain(true);
+
+    private IEnumerator SettledRouletteRoundReturnsToMain(bool skipChoice)
+    {
+        var wheel = Make("Settled roulette").AddComponent<YJ_Script_RoulettePhysicsController>();
+        wheel.CompleteResult = true;
+        Vector3 exitPosition = new Vector3(2.37f, .25f, 3.66f);
+        wheel.OnComplete = () => {
+            Assert.That(Time.timeScale, Is.Zero, "The ball must return while the choice still owns the physics pause.");
+            AssertOnlyCamera(2);
+            ball.position = exitPosition;
+        };
+        manager.SubCamOn(3);
+        KHS_Script_ScoreManager.RaiseRoundClear();
+        KHS_Script_UIImgFunc.RaiseRoundUI(false);
+        SetField(manager, "moveDuration", .5f);
+        yield return OpenChoices();
+        Assert.That(wheel.Calls, Is.Zero, "Do not remove the roulette ball during its banner or before the player finishes choosing.");
+        if (skipChoice) skip.onClick.Invoke();
+        else content.GetComponentInChildren<Button>().onClick.Invoke();
+        manager.MonitorOff();
+        manager.SubCamOn(3);
+        Assert.That(wheel.Calls, Is.EqualTo(1), "Duplicate close callbacks may not return or settle the ball twice.");
+        AssertPosition(ball.position, exitPosition, "The completed roulette hands its ball back before camera movement starts.");
+        Assert.That(Time.timeScale, Is.Zero);
+
+        float deadline = Time.realtimeSinceStartup + 2f;
+        while (Time.timeScale == 0f && Time.realtimeSinceStartup < deadline)
+        {
+            Assert.That(manager.cameraGos[3].activeInHierarchy, Is.False,
+                "No return frame may display the completed roulette again.");
+            AssertOnlyCamera(2);
+            AssertPosition(ball.position, exitPosition, "The transferred ball stays paused until the main board is visible.");
+            yield return null;
+        }
+        Assert.That(Time.timeScale, Is.EqualTo(1f));
+        AssertOnlyCamera(0);
+        AssertMainLocalPose();
+        Assert.That(roller.Picks, Is.EqualTo(skipChoice ? 0 : 1));
+        AssertGameplayCursor();
+        manager.MonitorOff();
+        Assert.That(wheel.Calls, Is.EqualTo(1));
+    }
+
+    [UnityTest]
+    public IEnumerator FailedRouletteTransferKeepsItsVisibleBallAndCamera()
+    {
+        var wheel = Make("Unsettled roulette").AddComponent<YJ_Script_RoulettePhysicsController>();
+        wheel.CompleteResult = false;
+        Vector3 ballPosition = ball.position;
+        manager.SubCamOn(3);
+        KHS_Script_ScoreManager.RaiseRoundClear();
+        KHS_Script_UIImgFunc.RaiseRoundUI(false);
+        yield return OpenChoices();
+        skip.onClick.Invoke();
+        yield return new WaitForSecondsRealtime(.25f);
+        Assert.That(wheel.Calls, Is.EqualTo(1));
+        AssertOnlyCamera(3);
+        AssertPosition(ball.position, ballPosition, "Failed transfer cannot hide a ball still owned by the roulette.");
+        Assert.That(Time.timeScale, Is.EqualTo(1f));
+    }
+
+    [UnityTest]
+    public IEnumerator OrdinaryRouletteChoiceDoesNotConsumeASettledRoundReturn()
+    {
+        var wheel = Make("Other roulette result").AddComponent<YJ_Script_RoulettePhysicsController>();
+        wheel.CompleteResult = true;
+        manager.SubCamOn(3);
+        yield return OpenChoices();
+        skip.onClick.Invoke();
+        yield return new WaitForSecondsRealtime(.25f);
+        Assert.That(wheel.Calls, Is.Zero, "The shortcut belongs only to a completed round's choice flow.");
+        AssertOnlyCamera(3);
+    }
+
+    [UnityTest]
+    public IEnumerator RetryResetDuringRouletteChoiceDoesNotCompleteOutgoingTransfer()
+    {
+        var wheel = Make("Settled outgoing roulette").AddComponent<YJ_Script_RoulettePhysicsController>();
+        wheel.CompleteResult = true;
+        manager.SubCamOn(3);
+        KHS_Script_ScoreManager.RaiseRoundClear();
+        KHS_Script_UIImgFunc.RaiseRoundUI(false);
+        yield return OpenChoices();
+        Vector3 position = ball.position;
+        KHS_Script_ResetController.RaiseReset();
+        manager.MonitorOff();
+        skip.onClick.Invoke();
+        yield return new WaitForSecondsRealtime(.25f);
+        Assert.That(wheel.Calls, Is.Zero, "An outgoing scene must not transfer its roulette ball after retry has cancelled the flow.");
+        AssertPosition(ball.position, position, "Late close callbacks cannot move the cancelled run's ball.");
+        Assert.That(Time.timeScale, Is.Zero);
+    }
 
     private IEnumerator BonusRoundChoiceReturnsToItsCamera(int cameraIndex, bool skipChoice)
     {
+        var unrelatedWheel = cameraIndex == 1
+            ? Make("Other roulette result").AddComponent<YJ_Script_RoulettePhysicsController>() : null;
+        if (unrelatedWheel != null) unrelatedWheel.CompleteResult = true;
         manager.SubCamOn(cameraIndex);
         Vector3 bonusLocalPosition = manager.cameraGos[cameraIndex].transform.localPosition;
         Quaternion bonusLocalRotation = manager.cameraGos[cameraIndex].transform.localRotation;
@@ -375,6 +476,8 @@ public class CameraChoicesTests
         AssertPosition(ball.position, ballPosition, "Round presentation must not reset or teleport the bonus ball.");
         Assert.That(Time.timeScale, Is.EqualTo(1f));
         Assert.That(roller.Picks, Is.EqualTo(skipChoice ? 0 : 1));
+        if (unrelatedWheel != null)
+            Assert.That(unrelatedWheel.Calls, Is.Zero, "Plinko must retain its original bonus return even if another roulette has a result.");
         AssertGameplayCursor();
         // The normal bonus exit must be allowed again after the round/choice
         // flow has released its camera guard.
@@ -424,6 +527,8 @@ public class CameraChoicesTests
     [UnityTest]
     public IEnumerator MazeRoundChoiceRestoresTheSeparateTopDownCamera()
     {
+        var unrelatedWheel = Make("Other roulette result").AddComponent<YJ_Script_RoulettePhysicsController>();
+        unrelatedWheel.CompleteResult = true;
         var maze = MakeMazeView();
         Vector3 mazePosition = maze.transform.position;
         Quaternion mazeRotation = maze.transform.rotation;
@@ -439,6 +544,7 @@ public class CameraChoicesTests
         Assert.That(maze.isActiveAndEnabled, Is.True, "The round choice must restore the same 2F gameplay view.");
         Assert.That(main.GetComponent<Camera>().isActiveAndEnabled, Is.False);
         Assert.That(monitor.GetComponent<Camera>().isActiveAndEnabled, Is.False);
+        Assert.That(unrelatedWheel.Calls, Is.Zero, "The separate upper-floor view must not consume the roulette shortcut.");
         AssertPosition(maze.transform.position, mazePosition, "Round choices must preserve the 2F camera position.");
         Assert.That(Quaternion.Angle(maze.transform.rotation, mazeRotation), Is.LessThan(0.01f));
         AssertMainLocalPose();

@@ -33,3 +33,19 @@ public class YJ_Script_BallController : MonoBehaviour
         LastReleaseWasRoulette = isRoulette;
     }
 }
+
+public class KHS_Script_PlincoFunction : MonoBehaviour
+{
+    public bool CanReturn = true;
+    public int Calls;
+    public YJ_Script_BallController ReturnedBall;
+    public Vector3 ExitPosition = new Vector3(2.37f, .25f, 3.66f);
+    public bool TryReturnSettledBall(YJ_Script_BallController ball)
+    {
+        Calls++;
+        if (!CanReturn) return false;
+        ReturnedBall = ball;
+        ball.transform.position = ExitPosition;
+        return true;
+    }
+}
