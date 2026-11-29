@@ -22,6 +22,18 @@ public class KHS_Script_UIImgFunc : MonoBehaviour
     [SerializeField, Tooltip("완전히 열린 후 대기 시간(초)")]
     private float holdDuration = 2.0f;
 
+    private void Awake()
+    {
+        // Round banners belong to the screen, regardless of which bonus/floor
+        // camera is currently rendering. The scene used to bind this to Main.
+        var canvas = GetComponent<Canvas>();
+        if (canvas != null)
+        {
+            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            canvas.worldCamera = null;
+        }
+    }
+
     void Start()
     {
         List<GameObject> childObjects = new List<GameObject>();

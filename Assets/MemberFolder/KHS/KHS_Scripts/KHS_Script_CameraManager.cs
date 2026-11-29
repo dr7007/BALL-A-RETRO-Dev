@@ -38,9 +38,14 @@ public class KHS_Script_CameraManager : MonoBehaviour
     private Coroutine moveCoroutine;
 
     // 추적 Controller의 Transform은 CameraHolder일 수 있다.
-    // 실제 플레이 카메라의 월드 자세는 Manager가 별도로 보관한다.
+    // 실제 플레이 카메라와 월드 자세는 Manager가 별도로 보관한다.
     private Vector3 monitorReturnPos;
     private Quaternion monitorReturnRot;
+    private int monitorReturnCameraIndex;
+    private Camera monitorExternalCamera;
+    private AudioListener monitorExternalListener;
+    private bool monitorExternalListenerEnabled;
+    private bool resumeGameplayAfterMonitor;
     private bool monitorActive;
     private bool monitorReturning;
     private bool gameEnded;
@@ -124,7 +129,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
     public void MainCamOn()
     {
-        if (monitorActive) return;
+        if (monitorActive || isRoundFlow || isRoundCameraReturning || gameEnded) return;
         if (ActivateOnly(0)) CameraChangeEvt?.Invoke(cameraGos[0].GetComponent<Camera>());
     }
 
@@ -154,13 +159,30 @@ public class KHS_Script_CameraManager : MonoBehaviour
         if (monitorActive || gameEnded)
             return;
 
-        monitorActive = true;
-        Debug.Log("[CameraManager] MonitorOn");
-
         Transform mainCamera = cameraGos[0].transform;
         mainCamera.GetComponent<CJS_Script_CameraShaker>()?.CancelShake();
-        monitorReturnPos = mainCamera.position;
-        monitorReturnRot = mainCamera.rotation;
+        monitorReturnCameraIndex = 0;
+        for (int i = 0; i < cameraGos.Length; i++)
+            if (i != 2 && cameraGos[i] && cameraGos[i].activeInHierarchy)
+            { monitorReturnCameraIndex = i; break; }
+
+        // The second-floor view belongs to a separate switcher, outside cameraGos.
+        var floorSwitcher = GetComponent<CJS_Script_CameraSwitcher>();
+        monitorExternalCamera = floorSwitcher != null && floorSwitcher.mazeCam != null
+            && floorSwitcher.mazeCam.isActiveAndEnabled ? floorSwitcher.mazeCam : null;
+        Transform sourceCamera = monitorExternalCamera != null ? monitorExternalCamera.transform
+            : cameraGos[monitorReturnCameraIndex].transform;
+        sourceCamera.GetComponent<CJS_Script_CameraShaker>()?.CancelShake();
+        monitorReturnPos = sourceCamera.position;
+        monitorReturnRot = sourceCamera.rotation;
+        monitorExternalListener = monitorExternalCamera != null
+            ? monitorExternalCamera.GetComponent<AudioListener>() : null;
+        monitorExternalListenerEnabled = monitorExternalListener != null && monitorExternalListener.enabled;
+        if (monitorExternalCamera != null) monitorExternalCamera.enabled = false;
+        if (monitorExternalListener != null) monitorExternalListener.enabled = false;
+        resumeGameplayAfterMonitor = false;
+        monitorActive = true;
+        Debug.Log("[CameraManager] MonitorOn");
 
         // 기존 씬의 cameraFollow 연결은 새 Controller 필드로 자동 이관되지 않는다.
         if (cameraController == null)
@@ -191,10 +213,10 @@ public class KHS_Script_CameraManager : MonoBehaviour
         ActivateOnly(2);
 
 
-        // 현재 메인 카메라 위치에서 시작
-        cameraGos[2].transform.position = mainCamera.position;
+        // 현재 플레이 중인 판의 카메라 위치에서 시작
+        cameraGos[2].transform.position = monitorReturnPos;
 
-        cameraGos[2].transform.rotation = mainCamera.rotation;
+        cameraGos[2].transform.rotation = monitorReturnRot;
 
 
         // -----------------------------------------------------
@@ -294,6 +316,15 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
     }
 
+    public void ResumeGameplayAfterMonitor()
+    {
+        if (gameEnded) return;
+        // Both card picks and the serialized Skip button can close the panel
+        // before the camera arrives. Bonus physics must wait for that arrival.
+        if (monitorActive) resumeGameplayAfterMonitor = true;
+        else PSH_Script_GameplayInput.Resume();
+    }
+
 
     // =========================================================
     // Dialogue
@@ -343,9 +374,11 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
     private void OnCameraReturnComplete()
     {
-        Debug.Log("[CameraManager] Main Camera 복귀 완료");
+        Debug.Log("[CameraManager] Gameplay camera return complete");
 
-        ActivateOnly(0);
+        ActivateOnly(monitorReturnCameraIndex);
+        if (monitorExternalCamera != null) monitorExternalCamera.enabled = true;
+        if (monitorExternalListener != null) monitorExternalListener.enabled = monitorExternalListenerEnabled;
         monitorActive = false;
         monitorReturning = false;
 
@@ -360,9 +393,13 @@ public class KHS_Script_CameraManager : MonoBehaviour
             cameraController.EndMonitor();
         }
 
-        CameraChangeEvt?.Invoke(cameraGos[0].GetComponent<Camera>());
+        // The floor switcher retains its own Camera.enabled state; the managed
+        // camera event restores the same tracking target used before the monitor.
+        CameraChangeEvt?.Invoke(cameraGos[monitorReturnCameraIndex].GetComponent<Camera>());
         MonitorEvt?.Invoke(false);
         if (gameEnded) return;
+        bool resumeGameplay = resumeGameplayAfterMonitor;
+        resumeGameplayAfterMonitor = false;
 
 
         // -----------------------------------------------------
@@ -406,12 +443,14 @@ public class KHS_Script_CameraManager : MonoBehaviour
             {
                 roundUI.StartRoundFunc(scoreManager.RoundRespone() - 1);
             }
+            else if (resumeGameplay) PSH_Script_GameplayInput.Resume();
 
 
             return;
         }
 
 
+        if (resumeGameplay) PSH_Script_GameplayInput.Resume();
         RoundStartEvt?.Invoke();
     }
 
@@ -497,8 +536,8 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
 
         IsRoundCameraReady = false;
-        // RoundUI must be visible even when the winning score came from roulette.
-        MainCamOn();
+        // The banner is screen-space UI. Preserve the board containing the ball,
+        // including its paused bonus/portal sequence, throughout the round flow.
 
         isRoundFlow = true;
 

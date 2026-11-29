@@ -177,7 +177,11 @@ public class CJS_Script_ChoiceUIController : MonoBehaviour
         //if (panelRoot != null) panelRoot.SetActive(false);
 
         UpdateRerollUI();
-        if (!gameEnded) PSH_Script_GameplayInput.Resume();
+        if (!gameEnded)
+        {
+            if (camManager != null) camManager.ResumeGameplayAfterMonitor();
+            else PSH_Script_GameplayInput.Resume();
+        }
     }
 
     private void OnGameEnded() => gameEnded = true;

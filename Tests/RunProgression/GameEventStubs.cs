@@ -72,6 +72,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
     public GameObject[] cameraGos;
     public void MonitorOnButton() { }
     public void MonitorOff() { }
+    public void ResumeGameplayAfterMonitor() => PSH_Script_GameplayInput.Resume();
 }
 #if DEMO_GAMEPLAY
 public class KHS_Script_RogueLikeManager : MonoBehaviour { public void MatchingFunc(int index) { } }

@@ -433,7 +433,8 @@ public class KHS_Script_ScoreManager : MonoBehaviour
 
             targetScore = targetScores[currentRound++];
 
-            ChangingMainCam();
+            // Round UI does not move the ball or switch its gameplay camera.
+            // Keep score feedback on the same bonus camera until its normal exit.
             Next_Round_Init?.Invoke();
 
             ChangeState(RoundState.Playing);

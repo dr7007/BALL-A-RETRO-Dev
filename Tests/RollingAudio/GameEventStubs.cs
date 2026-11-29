@@ -25,6 +25,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
 {
     public void MonitorOff() { }
     public void MonitorOnButton() { }
+    public void ResumeGameplayAfterMonitor() => PSH_Script_GameplayInput.Resume();
 }
 
 public static class KHS_Script_UIImgFunc { public static event Action<bool> RoundUIEvt; }

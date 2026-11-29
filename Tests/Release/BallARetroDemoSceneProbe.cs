@@ -93,6 +93,9 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     int retrySignals;
     int gameLoads;
     double gameSceneLoadedAt;
+    int roundBannerSerial;
+    Vector3 roundBallPosition;
+    Transform roundBallParent;
     readonly RunTimingEvidence runTiming = new();
     CJS_Script_ChoiceUIController choices;
     KHS_Script_CameraManager cameras;
@@ -103,7 +106,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     {
         public bool success;
         public string[] checks, errors;
-        public string instrumentation = "Real release scenes/prefabs, serialized callbacks, intro/banner/retry coroutines. Seeded random offers exercise specific upgrade callbacks without replacing the real choice pool. Ball held stationary; real accepted bumper-trigger callbacks drive round scoring. Steam SDK disabled only in this editor audit; not a manual physics or client authentication test.";
+        public string instrumentation = "Real release scenes/prefabs, serialized callbacks, intro/banner/retry coroutines. Seeded offers exercise actual card callbacks. Ball held stationary except authored portal/Plinko transfers; accepted bumper contacts, actual roulette stop/result and Plinko settlement drive round scoring. Test setup supplies contacts and preliminary public score awards, not private round state. Covers 2F camera plus both separate bonus tables. Steam SDK disabled only in this editor audit; not a manual free-physics or client authentication test.";
     }
     [Serializable] sealed class RenderState
     {
@@ -138,6 +141,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         started = Time.realtimeSinceStartup;
         Application.logMessageReceived += OnLog;
         PSH_Script_GameSceneDirector.NoIntroStartEvt += OnRetrySignal;
+        KHS_Script_UIImgFunc.RoundUIEvt += ObserveRoundBanner;
         SceneManager.sceneLoaded += SeedAuditOffers;
         StartCoroutine(Guarded());
     }
@@ -156,6 +160,13 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             .SetValue(roller, new System.Random(++gameLoads == 1 ? 6 : 5));
     }
     void OnRetrySignal() => retrySignals++;
+    void ObserveRoundBanner(bool opening)
+    {
+        if (!opening || ball == null) return;
+        roundBannerSerial++;
+        roundBallPosition = ball.transform.position;
+        roundBallParent = ball.transform.parent;
+    }
     void OnLog(string message, string trace, LogType type)
     {
         if (type == LogType.Error || type == LogType.Exception || type == LogType.Assert)
@@ -163,7 +174,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     }
     void Update()
     {
-        if (!finished && Time.realtimeSinceStartup - started > 150)
+        if (!finished && Time.realtimeSinceStartup - started > 210)
         { errors.Add("Demo full scene flow timed out."); Finish(); }
     }
     IEnumerator Guarded()
@@ -250,6 +261,38 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
 
         for (int targetRound = 2; targetRound <= 3; targetRound++)
         {
+            int bannerBeforeScoring = roundBannerSerial;
+            Camera bonusCamera;
+            if (targetRound == 2)
+            {
+                var switcher = Object.FindFirstObjectByType<CJS_Script_CameraSwitcher>();
+                Check(switcher != null && switcher.mazeCam != null, "Authored scene has its separate upper-floor camera switcher");
+                switcher.ToMaze();
+                bonusCamera = switcher.mazeCam;
+                var entrance = Object.FindFirstObjectByType<YJ_Script_PlatformWallCloser>();
+                Check(entrance != null, "Upper floor has its authored platform entrance");
+                var floor = new Plane(Vector3.up, entrance.transform.position + Vector3.up * .1f);
+                Ray center = bonusCamera.ViewportPointToRay(new Vector3(.5f, .5f, 0));
+                Check(floor.Raycast(center, out float distance), "Upper-floor camera looks onto the actual platform height");
+                ball.transform.position = center.GetPoint(distance);
+                yield return null;
+            }
+            else
+            {
+                yield return EnterBonusPortal(3);
+                bonusCamera = cameras.cameraGos[3].GetComponent<Camera>();
+                var wheel = Object.FindFirstObjectByType<YJ_Script_RoulettePhysicsController>();
+                Check(wheel != null, "Actual roulette table has its result controller");
+                ball.transform.position = wheel.transform.position + Vector3.up * .15f;
+                // The remaining 1000 points come from the real timed wheel result.
+                score.AddScore(Mathf.Max(0, score.targetScore - score.curScore - 1000));
+                wheel.StartStopSequence(ball);
+                wheel.UpdateCurrentSlot(10);
+            }
+            string bonusName = targetRound == 2 ? "upper-floor" : "roulette";
+            Vector3 bonusBallPosition = ball.transform.position;
+            Transform bonusBallParent = ball.transform.parent;
+
             // Drive existing accepted physical-contact handlers without assigning
             // curScore, targetScore or the score manager's private state.
             var bumpers = Object.FindObjectsByType<KHS_Script_DumpManager>(FindObjectsSortMode.None)
@@ -257,7 +300,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             Check(bumpers.Length > 0, "Real scene contains scoring bumpers for round " + targetRound);
             int before = score.RoundRespone();
             float contactDeadline = Time.realtimeSinceStartup + 20;
-            while (score.IsPlaying && score.RoundRespone() == before && Time.realtimeSinceStartup < contactDeadline)
+            while (targetRound == 2 && score.IsPlaying && score.RoundRespone() == before && Time.realtimeSinceStartup < contactDeadline)
             {
                 foreach (var bumper in bumpers)
                 {
@@ -267,13 +310,25 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
                 if (score.IsPlaying && score.RoundRespone() == before)
                     yield return new WaitForSeconds(bumpers.Max(b => b.waitTime) + .05f);
             }
-            yield return VerifyRoundBanner(targetRound);
+            yield return VerifyRoundBanner(targetRound, "-" + bonusName, bonusCamera);
+            Check(roundBannerSerial == bannerBeforeScoring + 1,
+                bonusName + ": scoring opens exactly one new round banner");
+            // The wheel runs for five seconds before awarding its result. Only
+            // movement after the actual round boundary belongs to this check.
+            if (targetRound == 3)
+            {
+                bonusBallPosition = roundBallPosition;
+                bonusBallParent = roundBallParent;
+            }
+            CheckBonusBallUnchanged(bonusName + " banner", bonusBallPosition, bonusBallParent);
             yield return WaitFor(() => score.RoundRespone() == targetRound && IsChoiceOpen,
-                "Accepted bumper scoring reaches round " + targetRound + " and its serialized choice button");
+                "Actual scoring reaches round " + targetRound + " and its serialized choice button");
             yield return new WaitForSecondsRealtime(2.2f);
             CheckChoiceView("round " + targetRound);
+            CheckBonusBallUnchanged(bonusName + " choice", bonusBallPosition, bonusBallParent);
             int selectedId = targetRound == 2 ? 7 : 5;
-            yield return Pick(selectedId, targetRound);
+            yield return Pick(selectedId, targetRound, bonusCamera);
+            CheckBonusBallUnchanged(bonusName + " resumed", bonusBallPosition, bonusBallParent);
             var roller = (CJS_Script_ChoiceRoller)Read(choices, "rollerBehaviour");
             Check(roller.allChoices.Where(c => c.funcIdx == selectedId).All(c => !c.isEnabled),
                 "Actual one-time effect " + selectedId + " removes its source card after the real selection callback");
@@ -290,6 +345,38 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
                 for (int i = 0; i < 32; i++)
                     Check(roller.Roll3(out _).All(c => c.funcIdx != 5 && c.funcIdx != 7),
                         "Consumed one-time effects are absent from subsequent random offers " + i);
+            }
+            if (targetRound == 2)
+            {
+                // Exercise the real authored exit callback after the round choice.
+                var exit = Object.FindObjectsByType<CJS_Script_MazeExit>(FindObjectsSortMode.None)
+                    .FirstOrDefault(candidate => candidate.camSwitch != null);
+                Check(exit != null, "Upper floor has its camera return trigger");
+                exit.SendMessage("OnTriggerEnter", ball.GetComponent<Collider>());
+                Check(ActiveViewCamera() == cameras.cameraGos[0].GetComponent<Camera>(),
+                    "Upper-floor exit still returns to the main camera after its round transition");
+                // SendMessage correctly reaches every trigger component on this
+                // object, including PacManExit's real rail ride. Finish that ride
+                // before admitting the same ball to another bonus-map portal.
+                var railExit = exit.GetComponent<YJ_Script_PacManExit>();
+                if (railExit != null)
+                {
+                    yield return WaitFor(() => ball.transform.parent == bonusBallParent
+                        && !ball.GetComponent<Rigidbody>().isKinematic
+                        && railExit.railTimeline.state != UnityEngine.Playables.PlayState.Playing,
+                        "Actual upper-floor exit rail releases the ball before another bonus trip", 12);
+                    ball.GetComponent<Rigidbody>().isKinematic = true;
+                }
+            }
+            else
+            {
+                var wheel = Object.FindFirstObjectByType<YJ_Script_RoulettePhysicsController>();
+                yield return WaitFor(() => !wheel.GetComponent<MeshCollider>().enabled,
+                    "Actual roulette resumes its pending plate release after choice return", 5);
+                Check(ActiveViewCamera() == bonusCamera && ball.gameObject.activeInHierarchy,
+                    "Roulette remains visible while the resumed wheel releases its ball");
+                cameras.MainCamOn();
+                ball.transform.position = (Vector3)Read(ball, "initBallPos");
             }
         }
         Check(BallARetroDemoRun.Current.PicksTaken == 3 && CJS_Script_ChoiceState.I.Picked.Count == 3,
@@ -322,6 +409,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(retrySignals == 7 && !IsChoiceOpen && BallARetroDemoRun.Current.PicksTaken == 1,
             "All seven actual retry signals finish without reopening starter");
         Capture("demo-retry-resumed");
+        yield return VerifyPlinkoRound();
         yield return CaptureFailureResult();
     }
     IEnumerator CaptureFailureResult()
@@ -409,6 +497,89 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(callbacks.Contains("ShowChoices") && callbacks.Contains("MonitorOnButton"),
             "Authored next-round button has both serialized UI and camera callbacks");
     }
+
+    Camera[] ViewCameras()
+    {
+        var managed = cameras.cameraGos.Where(go => go != null).Select(go => go.GetComponent<Camera>());
+        var floors = Object.FindObjectsByType<CJS_Script_CameraSwitcher>(FindObjectsSortMode.None)
+            .Select(switcher => switcher.mazeCam);
+        return managed.Concat(floors).Where(camera => camera != null).Distinct().ToArray();
+    }
+
+    Camera ActiveViewCamera() => ViewCameras().Single(camera => camera.isActiveAndEnabled);
+
+    IEnumerator EnterBonusPortal(int cameraIndex)
+    {
+        var portal = Object.FindObjectsByType<KHS_Script_PortalController>(FindObjectsSortMode.None)
+            .FirstOrDefault(candidate => (int)Read(candidate, "portalIndex") == cameraIndex
+                && Read(candidate, "exitPortal") != null && candidate.isActivated
+                && (int)Read(candidate, "activationCount") != 0);
+        Check(portal != null, "Authored portal exists for bonus camera " + cameraIndex);
+        portal.SendMessage("OnTriggerEnter", ball.GetComponent<Collider>());
+        Check(!ball.gameObject.activeSelf, "Actual portal hides the ball during its transfer");
+        yield return WaitFor(() => ball.gameObject.activeInHierarchy && !ball.GetComponent<Rigidbody>().isKinematic,
+            "Actual portal completes its transfer to bonus map " + cameraIndex, 5);
+        ball.GetComponent<Rigidbody>().isKinematic = true;
+        Check(ActiveViewCamera() == cameras.cameraGos[cameraIndex].GetComponent<Camera>(),
+            "Portal selected only its authored bonus camera " + cameraIndex);
+    }
+
+    void CheckBonusBallUnchanged(string stage, Vector3 position, Transform parent)
+    {
+        Check(ball.gameObject.activeInHierarchy && ball.transform.parent == parent
+            && Vector3.Distance(ball.transform.position, position) < .001f,
+            stage + ": round presentation preserves the same visible ball, map position and parent"
+                + " [expected=" + position.ToString("F4") + ", actual=" + ball.transform.position.ToString("F4")
+                + ", expected parent=" + (parent != null ? parent.name : "none")
+                + ", actual parent=" + (ball.transform.parent != null ? ball.transform.parent.name : "none")
+                + ", active=" + ball.gameObject.activeInHierarchy + "]");
+        Check(Object.FindObjectsByType<YJ_Script_BallController>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length == 1,
+            stage + ": round presentation never duplicates the gameplay ball");
+    }
+
+    IEnumerator VerifyPlinkoRound()
+    {
+        int bannerBeforeScoring = roundBannerSerial;
+        yield return EnterBonusPortal(1);
+        var plinko = Object.FindObjectsByType<KHS_Script_PlincoFunction>(FindObjectsSortMode.None)
+            .Where(slot => Read(slot, "portalCon") != null).OrderByDescending(slot => slot.ScoreMulti_Response()).First();
+        Check(plinko.ScoreMulti_Response() > 1, "Actual Plinko has a multiplying exit slot");
+        Camera bonusCamera = cameras.cameraGos[1].GetComponent<Camera>();
+        ball.transform.position = plinko.transform.position;
+        Vector3 position = ball.transform.position;
+        Transform parent = ball.transform.parent;
+        // Prepare a legitimate current score; only the authored delayed multiplier
+        // may cross the goal and start this round transition.
+        int beforeMultiplier = Mathf.CeilToInt((float)score.targetScore / plinko.ScoreMulti_Response());
+        score.AddScore(Mathf.Max(0, beforeMultiplier - score.curScore));
+        Check(score.RoundRespone() == 1 && score.curScore < score.targetScore,
+            "Plinko preliminary score remains below the goal");
+        plinko.SendMessage("OnTriggerEnter", ball.GetComponent<Collider>());
+        yield return VerifyRoundBanner(2, "-plinko", bonusCamera);
+        Check(roundBannerSerial == bannerBeforeScoring + 1, "Plinko scoring opens exactly one new round banner");
+        CheckBonusBallUnchanged("Plinko banner", position, parent);
+        yield return WaitFor(() => score.RoundRespone() == 2 && IsChoiceOpen,
+            "Actual Plinko multiplier reaches the round-two choice");
+        yield return new WaitForSecondsRealtime(2.2f);
+        CheckChoiceView("Plinko round two");
+        CheckBonusBallUnchanged("Plinko choice", position, parent);
+        int selectedId = ((List<CJS_Script_ChoiceCard>)Read(choices, "liveCards"))
+            .Select(card => ((CJS_ChoiceData)Read(card, "data")).funcIdx).First(id => id != 8);
+        yield return Pick(selectedId, 2, bonusCamera);
+        CheckBonusBallUnchanged("Plinko resumed", position, parent);
+        var returnPortal = (KHS_Script_PortalController)Read(plinko, "portalCon");
+        yield return WaitFor(() => Vector3.Distance(ball.transform.position, position) > 1
+            && ActiveViewCamera() == cameras.cameraGos[0].GetComponent<Camera>(),
+            "Plinko resumes its pending transfer and naturally returns to the main table", 6);
+        Check(ball.gameObject.activeInHierarchy && !ball.GetComponent<Rigidbody>().isKinematic
+            && Vector3.Distance(ball.transform.position, returnPortal.transform.position) < 1,
+            "Plinko returns the same active dynamic ball at its authored main-table portal");
+        ball.GetComponent<Rigidbody>().isKinematic = true;
+        Check(ball.GetBallCount() == 2 && !score.HasEnded,
+            "Plinko round and return do not consume an extra ball or end the run");
+        Capture("demo-plinko-natural-return");
+    }
+
     bool IsChoiceOpen => choices != null && (bool)Read(choices, "isOpen");
     PSH_Script_QuickChoiceOnOff FindDrawer()
         => Object.FindFirstObjectByType<PSH_Script_QuickChoiceOnOff>(FindObjectsInactive.Include);
@@ -435,7 +606,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         runTiming.displayedSeconds = seconds.text;
     }
 
-    IEnumerator VerifyRoundBanner(int expectedRound, string suffix = "")
+    IEnumerator VerifyRoundBanner(int expectedRound, string suffix = "", Camera expectedCamera = null)
     {
         var banner = Object.FindFirstObjectByType<KHS_Script_UIImgFunc>();
         Check(banner != null, "Actual scene contains its round banner controller");
@@ -459,6 +630,14 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             && images.Count(image => image.gameObject.activeInHierarchy) == 1
             && material.HasProperty("_Progress") && material.GetFloat("_Progress") >= .99f,
             "Round " + expectedRound + suffix + " remains fully visible after its opening animation");
+        if (expectedCamera != null)
+        {
+            Check(ActiveViewCamera() == expectedCamera && Time.timeScale == 0,
+                "Round " + expectedRound + suffix + " retains its bonus camera with gameplay paused");
+            Canvas bannerCanvas = active[0].canvas.rootCanvas;
+            Check(bannerCanvas.isActiveAndEnabled && bannerCanvas.renderMode == RenderMode.ScreenSpaceOverlay,
+                "Round " + expectedRound + suffix + " banner renders independently of the disabled main camera");
+        }
         Capture("demo-round-" + expectedRound + suffix);
     }
 
@@ -477,7 +656,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         var originalLock = Cursor.lockState;
         int originalScore = score.curScore;
         int originalPicks = BallARetroDemoRun.Current.PicksTaken;
-        var activeCamera = cameras.cameraGos.Single(go => go.activeInHierarchy);
+        var activeCamera = ActiveViewCamera();
         Check(drawer.TryTogglePanel() && drawer.IsOpen, "Gameplay Tab action opens the real history drawer");
         yield return new WaitForSecondsRealtime(.65f);
         Check(bonusPanels[0].gameObject.activeInHierarchy, "Opening history reveals current demo effects");
@@ -485,7 +664,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             "Opened history contains exactly the chosen upgrades");
         Check(Time.timeScale == originalTime && Cursor.visible == originalCursor && Cursor.lockState == originalLock
             && score.curScore == originalScore && BallARetroDemoRun.Current.PicksTaken == originalPicks
-            && cameras.cameraGos.Single(go => go.activeInHierarchy) == activeCamera,
+            && ActiveViewCamera() == activeCamera,
             "Viewing upgrades preserves time, pointer, camera, score and choices");
         if (fullLayout)
         {
@@ -547,6 +726,8 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             stage + ": three distinct real cards");
         Check(cameras.cameraGos.Count(c => c.activeInHierarchy) == 1 && cameras.cameraGos[2].activeInHierarchy
             && Time.timeScale == 0 && Cursor.visible, stage + ": one monitor camera, paused physics and visible cursor");
+        Check(ActiveViewCamera() == cameras.cameraGos[2].GetComponent<Camera>(),
+            stage + ": external upper-floor camera cannot render behind the monitor");
         Check(live.Count(c => ((CJS_ChoiceData)Read(c, "data")).funcIdx <= 3) <= 1,
             stage + ": randomized offer contains at most one bonus-map-only card");
         Check(!((Button)Read(choices, "btnSkip")).gameObject.activeInHierarchy
@@ -555,8 +736,9 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(drawer != null && !drawer.IsOpen && !drawer.TryTogglePanel(),
             stage + ": Tab cannot open history behind an active choice screen");
     }
-    IEnumerator Pick(int id, int expectedPicks)
+    IEnumerator Pick(int id, int expectedPicks, Camera expectedCamera = null)
     {
+        expectedCamera = expectedCamera != null ? expectedCamera : cameras.cameraGos[0].GetComponent<Camera>();
         var card = ((List<CJS_Script_ChoiceCard>)Read(choices, "liveCards"))
             .Single(c => ((CJS_ChoiceData)Read(c, "data")).funcIdx == id);
         card.GetComponent<Button>().onClick.Invoke();
@@ -565,9 +747,9 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         // choice returns the camera to gameplay, after the actual card callback.
         if (gameLoads > 1 && expectedPicks == 1)
             yield return VerifyRoundBanner(1, "-retry");
-        yield return WaitFor(() => !IsChoiceOpen && cameras.cameraGos[0].activeInHierarchy && Time.timeScale == 1,
+        yield return WaitFor(() => !IsChoiceOpen && expectedCamera.isActiveAndEnabled && Time.timeScale == 1,
             "Choice returns to sole gameplay camera without hidden delay", 12);
-        Check(cameras.cameraGos.Count(c => c.activeInHierarchy) == 1 && !Cursor.visible,
+        Check(ActiveViewCamera() == expectedCamera && !Cursor.visible,
             "Card selection restores gameplay input and hides pointer");
         Check(((GameObject)Read(choices, "gameUICanvasGo")).activeInHierarchy,
             "Choice completion restores actual gameplay HUD");
@@ -589,7 +771,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     void Capture(string name, Camera explicitCamera = null)
     {
         var camera = explicitCamera != null ? explicitCamera
-            : cameras.cameraGos.First(go => go.activeInHierarchy).GetComponent<Camera>();
+            : ActiveViewCamera();
         var originalCanvases = Object.FindObjectsByType<Canvas>(FindObjectsSortMode.None).Where(c => c.isRootCanvas).ToArray();
         File.WriteAllText(Path.Combine(output, name + "-render-state.json"), JsonUtility.ToJson(new RenderState {
             capture = name, recordedBeforeOffscreenConversion = true,
@@ -651,6 +833,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         if (finished) return; finished = true;
         Application.logMessageReceived -= OnLog;
         PSH_Script_GameSceneDirector.NoIntroStartEvt -= OnRetrySignal;
+        KHS_Script_UIImgFunc.RoundUIEvt -= ObserveRoundBanner;
         SceneManager.sceneLoaded -= SeedAuditOffers;
         try
         {

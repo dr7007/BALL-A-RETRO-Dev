@@ -289,27 +289,176 @@ public class CameraChoicesTests
         }
     }
 
-    [UnityTest]
-    public IEnumerator RouletteRoundClearSelectsMainAndRejectsStalePortalCallbacks()
+    [TestCase(1, 1)]
+    [TestCase(1, 2)]
+    [TestCase(3, 1)]
+    [TestCase(3, 2)]
+    public void BonusRoundBannerPreservesItsCameraAndRejectsStalePortalCallbacks(int cameraIndex, int clearedRound)
     {
-        manager.SubCamOn(3);
-        AssertOnlyCamera(3);
+        KHS_Script_ScoreManager.Instance.Round = clearedRound;
+        var banner = Make("Round banner").AddComponent<KHS_Script_UIImgFunc>();
+        manager.SubCamOn(cameraIndex);
+        AssertOnlyCamera(cameraIndex);
         KHS_Script_ScoreManager.RaiseRoundClear();
-        AssertOnlyCamera(0);
-        manager.SubCamOn(3); // A queued portal callback during the round banner.
-        AssertOnlyCamera(0);
+        AssertOnlyCamera(cameraIndex);
+        Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { clearedRound }));
+        manager.SubCamOn(cameraIndex == 1 ? 3 : 1);
+        AssertOnlyCamera(cameraIndex);
         KHS_Script_UIImgFunc.RaiseRoundUI(false);
-        manager.SubCamOn(3); // The banner-to-choices gap is still owned by the round flow.
-        AssertOnlyCamera(0);
+        manager.SubCamOn(cameraIndex == 1 ? 3 : 1); // Banner-to-choices gap.
+        AssertOnlyCamera(cameraIndex);
+        Assert.That(KHS_Script_CameraManager.IsRoundCameraReady, Is.True);
+    }
+
+    [TestCase(1)]
+    [TestCase(3)]
+    public void BonusChoiceTransitionStartsAtTheVisibleCamera(int cameraIndex)
+    {
+        manager.SubCamOn(cameraIndex);
+        Vector3 visiblePosition = manager.cameraGos[cameraIndex].transform.position;
+        Quaternion visibleRotation = manager.cameraGos[cameraIndex].transform.rotation;
+        // Keep the first interpolation step negligible while observing the
+        // actual source pose chosen by the production transition coroutine.
+        SetField(manager, "moveDuration", 100f);
+        manager.MonitorOn();
+        AssertPosition(monitor.position, visiblePosition, "The monitor must start at the visible bonus map, not the hidden main board.");
+        Assert.That(Quaternion.Angle(monitor.rotation, visibleRotation), Is.LessThan(0.01f));
+        AssertMainLocalPose();
+    }
+
+    [UnityTest]
+    public IEnumerator PlincoRoundChoiceReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(1, false);
+
+    [UnityTest]
+    public IEnumerator RouletteRoundChoiceReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(3, false);
+
+    [UnityTest]
+    public IEnumerator PlincoRoundSkipReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(1, true);
+
+    [UnityTest]
+    public IEnumerator RouletteRoundSkipReturnsToItsBonusCamera() => BonusRoundChoiceReturnsToItsCamera(3, true);
+
+    private IEnumerator BonusRoundChoiceReturnsToItsCamera(int cameraIndex, bool skipChoice)
+    {
+        manager.SubCamOn(cameraIndex);
+        Vector3 bonusLocalPosition = manager.cameraGos[cameraIndex].transform.localPosition;
+        Quaternion bonusLocalRotation = manager.cameraGos[cameraIndex].transform.localRotation;
+        Vector3 ballPosition = ball.position;
+        // Deliberately continue past the banner here: separate tests catch a
+        // forced main-camera banner, while these catch an independent hardcoded
+        // main-camera return after the monitor closes.
+        KHS_Script_ScoreManager.RaiseRoundClear();
+        KHS_Script_UIImgFunc.RaiseRoundUI(false);
+        // A current-view implementation preserves this camera naturally. The
+        // fixture also restores it explicitly so the old return bug is tested
+        // even though HEAD's banner already switched to the wrong camera.
+        for (int i = 0; i < manager.cameraGos.Length; i++)
+            manager.cameraGos[i].SetActive(i == cameraIndex);
         yield return OpenChoices();
         AssertOnlyCamera(2);
-        manager.SubCamOn(3);
+        manager.SubCamOn(cameraIndex == 1 ? 3 : 1);
         manager.MainCamOn();
         AssertOnlyCamera(2);
-        skip.onClick.Invoke();
+        if (skipChoice) skip.onClick.Invoke();
+        else content.GetComponentInChildren<Button>().onClick.Invoke();
         yield return new WaitForSecondsRealtime(0.25f);
-        AssertOnlyCamera(0);
+        AssertOnlyCamera(cameraIndex);
+        AssertMainLocalPose();
+        AssertPosition(manager.cameraGos[cameraIndex].transform.localPosition, bonusLocalPosition, "A choice must not move the bonus camera's authored pose.");
+        Assert.That(Quaternion.Angle(manager.cameraGos[cameraIndex].transform.localRotation, bonusLocalRotation), Is.LessThan(0.01f));
+        AssertPosition(ball.position, ballPosition, "Round presentation must not reset or teleport the bonus ball.");
+        Assert.That(Time.timeScale, Is.EqualTo(1f));
+        Assert.That(roller.Picks, Is.EqualTo(skipChoice ? 0 : 1));
         AssertGameplayCursor();
+        // The normal bonus exit must be allowed again after the round/choice
+        // flow has released its camera guard.
+        manager.MainCamOn();
+        AssertOnlyCamera(0);
+    }
+
+    [Test]
+    public void MazeMonitorTransitionStartsAtItsSeparateEnabledCamera()
+    {
+        var maze = MakeMazeView();
+        SetField(manager, "moveDuration", 100f);
+        manager.MonitorOn();
+        AssertPosition(monitor.position, maze.transform.position, "The 2F camera is outside cameraGos and must still supply the monitor's source view.");
+        Assert.That(Quaternion.Angle(monitor.rotation, maze.transform.rotation), Is.LessThan(0.01f));
+        Assert.That(maze.isActiveAndEnabled, Is.False, "The maze must not keep rendering over the monitor camera.");
+    }
+
+    [UnityTest]
+    public IEnumerator MazeRoundChoiceRestoresTheSeparateTopDownCamera()
+    {
+        var maze = MakeMazeView();
+        Vector3 mazePosition = maze.transform.position;
+        Quaternion mazeRotation = maze.transform.rotation;
+        KHS_Script_ScoreManager.RaiseRoundClear();
+        Assert.That(maze.isActiveAndEnabled, Is.True);
+        Assert.That(main.GetComponent<Camera>().isActiveAndEnabled, Is.False);
+        KHS_Script_UIImgFunc.RaiseRoundUI(false);
+        yield return OpenChoices();
+        Assert.That(maze.isActiveAndEnabled, Is.False, "The separate enabled-only camera must be hidden while selecting a card.");
+        AssertOnlyCamera(2);
+        content.GetComponentInChildren<Button>().onClick.Invoke();
+        yield return new WaitForSecondsRealtime(0.25f);
+        Assert.That(maze.isActiveAndEnabled, Is.True, "The round choice must restore the same 2F gameplay view.");
+        Assert.That(main.GetComponent<Camera>().isActiveAndEnabled, Is.False);
+        Assert.That(monitor.GetComponent<Camera>().isActiveAndEnabled, Is.False);
+        AssertPosition(maze.transform.position, mazePosition, "Round choices must preserve the 2F camera position.");
+        Assert.That(Quaternion.Angle(maze.transform.rotation, mazeRotation), Is.LessThan(0.01f));
+        AssertMainLocalPose();
+        Object.FindAnyObjectByType<CJS_Script_CameraSwitcher>().ToMain();
+        Assert.That(maze.isActiveAndEnabled, Is.False);
+        Assert.That(main.GetComponent<Camera>().isActiveAndEnabled, Is.True,
+            "The normal maze exit must still restore the main camera after a choice.");
+    }
+
+    [UnityTest]
+    public IEnumerator PlincoReturnWaitRemainsPausedUntilItsCameraIsVisible() => BonusActionWaitsForCameraReturn(1);
+
+    [UnityTest]
+    public IEnumerator RouletteReleaseWaitRemainsPausedUntilItsCameraIsVisible() => BonusActionWaitsForCameraReturn(3);
+
+    private IEnumerator BonusActionWaitsForCameraReturn(int cameraIndex)
+    {
+        manager.SubCamOn(cameraIndex);
+        SetField(manager, "moveDuration", 0.5f);
+        yield return OpenChoices();
+        bool bonusActionRan = false;
+        manager.StartCoroutine(CompleteScaledBonusAction(() => bonusActionRan = true));
+        skip.onClick.Invoke();
+        Assert.That(Time.timeScale, Is.Zero, "Closing a choice must keep bonus physics paused during the camera's return.");
+        yield return new WaitForSecondsRealtime(0.2f);
+        AssertOnlyCamera(2);
+        Assert.That(bonusActionRan, Is.False, "A pending portal/roulette wait must not finish while the bonus map is hidden.");
+        yield return new WaitForSecondsRealtime(0.45f);
+        AssertOnlyCamera(cameraIndex);
+        Assert.That(Time.timeScale, Is.EqualTo(1f));
+        Assert.That(bonusActionRan, Is.True, "The interrupted bonus sequence must continue after camera restoration.");
+    }
+
+    private static IEnumerator CompleteScaledBonusAction(System.Action complete)
+    {
+        yield return new WaitForSeconds(0.04f);
+        complete();
+    }
+
+    private Camera MakeMazeView()
+    {
+        var maze = Make("2FCamera", typeof(Camera)).GetComponent<Camera>();
+        maze.transform.SetPositionAndRotation(new Vector3(3f, 12f, 7f), Quaternion.Euler(90f, 0f, 0f));
+        maze.orthographic = true;
+        maze.orthographicSize = 5f;
+        // In Main_Scene_Game the switcher shares CameraHolder with the manager,
+        // while the maze camera is a separate root outside cameraGos.
+        var switcher = rig.gameObject.AddComponent<CJS_Script_CameraSwitcher>();
+        switcher.mainCam = main.GetComponent<Camera>();
+        switcher.mazeCam = maze;
+        switcher.ToMaze();
+        Assert.That(maze.isActiveAndEnabled, Is.True);
+        Assert.That(main.GetComponent<Camera>().isActiveAndEnabled, Is.False);
+        return maze;
     }
 
     [UnityTest]
@@ -608,7 +757,7 @@ public class CameraChoicesTests
 
     private IEnumerator FinishReturnWhileBallMoves()
     {
-        Assert.That(Time.timeScale, Is.EqualTo(1f));
+        Assert.That(Time.timeScale, Is.Zero, "Choice completion resumes physics only once the gameplay camera has returned.");
         float until = Time.realtimeSinceStartup + 0.22f;
         while (Time.realtimeSinceStartup < until)
         {

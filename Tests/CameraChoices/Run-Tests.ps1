@@ -38,7 +38,7 @@ Copy-Item -LiteralPath "$sourceRoot/ProjectSettings/ProjectVersion.txt", "$sourc
         $oldSource | Set-Content -LiteralPath "$outputPath/Assets/Runtime/$_" -Encoding utf8
     } else { Copy-Item -LiteralPath "$sourceRoot/$source" -Destination "$outputPath/Assets/Runtime" }
 }
-@('CJS_Script_ChoiceUIController.cs', 'CJS_Script_ChoiceCard.cs', 'CJS_IChoiceRoller.cs', 'CJS_ChoiceData.cs', 'CJS_TutorialCameraFocus.cs', 'CJS_Script_CameraShaker.cs') | ForEach-Object {
+@('CJS_Script_ChoiceUIController.cs', 'CJS_Script_ChoiceCard.cs', 'CJS_IChoiceRoller.cs', 'CJS_ChoiceData.cs', 'CJS_TutorialCameraFocus.cs', 'CJS_Script_CameraShaker.cs', 'CJS_Script_CameraSwitcher.cs') | ForEach-Object {
     $source = "Assets/MemberFolder/CJS/CJS_Scripts/$_"
     if ($Baseline) {
         $oldSource = & git -C $sourceRoot show "HEAD:$source"
