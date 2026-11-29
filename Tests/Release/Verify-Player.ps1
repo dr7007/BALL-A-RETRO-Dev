@@ -2,10 +2,38 @@ param(
     [Parameter(Mandatory = $true)][string]$PlayerRoot,
     [Parameter(Mandatory = $true)][string]$EvidencePath,
     [string]$CecilPath = 'C:\Program Files\Unity\Hub\Editor\6000.0.60f1\Editor\Data\Managed\Unity.Cecil.dll',
-    [ValidateSet('STOVE', 'Steam', 'SteamDemo')][string]$Platform = 'STOVE'
+    [ValidateSet('STOVE', 'Steam', 'SteamDemo')][string]$Platform = 'STOVE',
+    [ValidateSet('Windows', 'Linux')][string]$TargetOS = 'Windows'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $PlayerRoot).Path
+$executable = if ($TargetOS -eq 'Linux') { 'BALL-A-RETRO.x86_64' } else { 'BALL-A-RETRO.exe' }
+if (!(Test-Path -LiteralPath (Join-Path $root $executable) -PathType Leaf)) { throw 'Player executable is missing.' }
+function Assert-LinuxX64Binary([string]$Path) {
+    $header = [byte[]]::new(20)
+    $stream = [IO.File]::OpenRead($Path)
+    try { $read = $stream.Read($header, 0, $header.Length) } finally { $stream.Dispose() }
+    # ELF magic, 64-bit class, little endian, EM_X86_64 (62).
+    if ($read -ne 20 -or $header[0] -ne 127 -or $header[1] -ne 69 -or $header[2] -ne 76 -or $header[3] -ne 70 -or
+        $header[4] -ne 2 -or $header[5] -ne 1 -or $header[18] -ne 62 -or $header[19] -ne 0) {
+        throw "Not a Linux x86-64 ELF binary: $Path"
+    }
+}
+if ($TargetOS -eq 'Linux') {
+    Assert-LinuxX64Binary (Join-Path $root $executable)
+    Assert-LinuxX64Binary (Join-Path $root 'UnityPlayer.so')
+    foreach ($monoLibrary in @('libmonobdwgc-2.0.so', 'libmono-native.so', 'libMonoPosixHelper.so')) {
+        Assert-LinuxX64Binary (Join-Path $root "BALL-A-RETRO_Data/MonoBleedingEdge/x86_64/$monoLibrary")
+    }
+    if (Test-Path -LiteralPath (Join-Path $root 'UnityCrashHandler64')) {
+        Assert-LinuxX64Binary (Join-Path $root 'UnityCrashHandler64')
+    }
+    $windowsNative = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object {
+        $_.Extension -eq '.exe' -or ($_.Extension -eq '.dll' -and
+            [IO.Path]::GetRelativePath($root, $_.FullName) -notmatch '^BALL-A-RETRO_Data[/\\]Managed[/\\]')
+    })
+    if ($windowsNative.Count) { throw "Windows executable or native DLL in Linux player: $($windowsNative.Name -join ', ')" }
+}
 $appInfoPath = Join-Path $root 'BALL-A-RETRO_Data/app.info'
 if (!(Test-Path -LiteralPath $appInfoPath)) { throw 'Player application identity is missing.' }
 $appInfo = @(Get-Content -LiteralPath $appInfoPath | Where-Object { ![string]::IsNullOrWhiteSpace($_) })
@@ -19,18 +47,22 @@ if ($Platform -eq 'STOVE' -and $forbidden) { throw 'Steam native runtime/develop
 if ($forbidden | Where-Object Name -eq 'steam_appid.txt') { throw 'Development App ID file must not be shipped.' }
 $steamNative = @()
 if ($Platform -ne 'STOVE') {
-    $steamNative = @($forbidden | Where-Object Name -eq 'steam_api64.dll')
-    if ($steamNative.Count -ne 1 -or $forbidden.Count -ne 1) { throw 'Steam Win64 player must contain exactly one steam_api64.dll and no other Steam native variants.' }
-    $nativeSource = Join-Path $PSScriptRoot '../../Assets/com.rlabrecque.steamworks.net/Plugins/steam_api64.dll'
+    $nativeName = if ($TargetOS -eq 'Linux') { 'libsteam_api.so' } else { 'steam_api64.dll' }
+    $steamNative = @($forbidden | Where-Object Name -eq $nativeName)
+    if ($steamNative.Count -ne 1 -or $forbidden.Count -ne 1) { throw "Steam $TargetOS player must contain exactly one $nativeName and no other Steam native variants." }
+    $nativeSource = Join-Path $PSScriptRoot "../../Assets/com.rlabrecque.steamworks.net/Plugins/$nativeName"
     if ((Get-FileHash -LiteralPath $steamNative[0].FullName).Hash -ne (Get-FileHash -LiteralPath $nativeSource).Hash) {
         throw 'Steam native library does not match the vendored Steamworks.NET library.'
     }
+    if ($TargetOS -eq 'Linux') { Assert-LinuxX64Binary $steamNative[0].FullName }
 }
 Add-Type -Path $CecilPath
 $assemblyPath = Join-Path $root 'BALL-A-RETRO_Data/Managed/Assembly-CSharp.dll'
 $assembly = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($assemblyPath)
 $checks = [Collections.Generic.List[string]]::new()
 $checks.Add("Player product name isolates the expected save-data namespace: $expectedProductName")
+if ($TargetOS -eq 'Linux') { $checks.Add('Player, Unity and required Mono runtime use Linux x86-64 ELF binaries') }
+if ($TargetOS -eq 'Linux') { $checks.Add('No Windows executables or native DLLs in the Linux player') }
 try {
     $types = $assembly.MainModule.Types
     foreach ($name in @('CJS_Script_SubmitOnKey', 'KHS_Script_ResetController')) {
@@ -93,19 +125,22 @@ try {
         if (!(Test-Path -LiteralPath $wrapperPath)) { throw 'Steamworks.NET runtime assembly is missing.' }
         $wrapper = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($wrapperPath)
         try {
-            if (!@($wrapper.MainModule.ModuleReferences | Where-Object Name -Match '^steam_api64').Count) {
-                throw 'Steamworks.NET has no Windows x64 native API reference.'
+            $expectedModule = if ($TargetOS -eq 'Linux') { 'steam_api' } else { 'steam_api64' }
+            $steamImports = @($wrapper.MainModule.ModuleReferences | Where-Object Name -Match '^steam_api')
+            if ($steamImports.Count -ne 1 -or $steamImports[0].Name -ne $expectedModule) {
+                throw "Steamworks.NET has an incorrect $TargetOS native API reference."
             }
             if (@($wrapper.MainModule.Types | Where-Object FullName -eq 'Steamworks.Fixture').Count) { throw 'Fake Steam client leaked into release.' }
         } finally { $wrapper.Dispose() }
         $checks.Add('Steam initialization, App ID validation and native wrapper are compiled')
         $checks.Add('Exactly one native library, matching the Steamworks.NET package')
     }
-    if (@($types | Where-Object { $_.Name -match '^BallARetro(Scene(Audit(Runner)?|Probe)|RenderProbe|ChoiceIcon(Preparation|Probe|Audit(Runner)?))$' }).Count) {
+    if (@($types | Where-Object { $_.Name -match '^BallARetro((Demo)?Scene(Audit(Runner)?|Probe)|RenderProbe|ChoiceIcon(Preparation|Probe|Audit(Runner)?))$' }).Count) {
         throw 'Editor scene audit leaked into player.'
     }
     $checks.Add('No editor scene audit code in player')
-    @{ success = $true; platform = $Platform; assembly = $assemblyPath; sha256 = (Get-FileHash -LiteralPath $assemblyPath -Algorithm SHA256).Hash;
+    @{ success = $true; platform = $Platform; targetOS = $TargetOS; executable = $executable;
+        assembly = $assemblyPath; sha256 = (Get-FileHash -LiteralPath $assemblyPath -Algorithm SHA256).Hash;
         checks = $checks.ToArray() } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $EvidencePath -Encoding utf8
     $checks
 }

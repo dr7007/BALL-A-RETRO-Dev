@@ -7,6 +7,7 @@ using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEditor.U2D;
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.U2D;
 
 public static class BallARetroReleaseBuild
@@ -26,16 +27,29 @@ public static class BallARetroReleaseBuild
     public static void BuildSteam() => BuildInteractive(true);
 
     // Run only on an isolated project copy when the development editor is open.
-    public static void BuildStoveBatch() => Build(false, ReadBatchOutput());
-    public static void BuildSteamBatch() => Build(true, ReadBatchOutput());
-    public static void BuildSteamDemoBatch() => Build(true, ReadBatchOutput(), true);
+    public static void BuildStoveBatch() => Build(false, ReadBatchOutput(), target: ReadBatchTarget());
+    public static void BuildSteamBatch() => Build(true, ReadBatchOutput(), target: ReadBatchTarget());
+    public static void BuildSteamDemoBatch() => Build(true, ReadBatchOutput(), true, ReadBatchTarget());
+
+    private static BuildTarget ReadBatchTarget()
+    {
+        var args = Environment.GetCommandLineArgs();
+        int index = Array.IndexOf(args, "-ballARetroTarget");
+        if (index < 0) return BuildTarget.StandaloneWindows64;
+        if (index + 1 < args.Length)
+        {
+            if (args[index + 1] == "Win64") return BuildTarget.StandaloneWindows64;
+            if (args[index + 1] == "Linux64") return BuildTarget.StandaloneLinux64;
+        }
+        throw new BuildFailedException("Specify -ballARetroTarget Win64 or Linux64.");
+    }
 
     private static string ReadBatchOutput()
     {
         var args = Environment.GetCommandLineArgs();
         int index = Array.IndexOf(args, "-ballARetroOutput");
         if (index < 0 || index + 1 >= args.Length || args[index + 1].StartsWith("-"))
-            throw new BuildFailedException("Specify -ballARetroOutput with an absolute .exe path.");
+            throw new BuildFailedException("Specify -ballARetroOutput with an absolute player executable path.");
         return args[index + 1];
     }
 
@@ -45,12 +59,15 @@ public static class BallARetroReleaseBuild
         if (!string.IsNullOrEmpty(file)) Build(steam, file);
     }
 
-    private static void Build(bool steam, string file, bool demo = false)
+    private static void Build(bool steam, string file, bool demo = false, BuildTarget target = BuildTarget.StandaloneWindows64)
     {
+        bool linux = target == BuildTarget.StandaloneLinux64;
+        if (!linux && target != BuildTarget.StandaloneWindows64)
+            throw new BuildFailedException("Release builds support Windows x64 and Linux x64 only.");
         if (EditorApplication.isPlayingOrWillChangePlaymode)
             throw new BuildFailedException("Exit Play Mode before building.");
-        if (!PlayerSettings.GetStaticBatchingForPlatform(BuildTarget.StandaloneWindows64))
-            throw new BuildFailedException("Enable Windows Static Batching before building; the fixed board pipes rely on it.");
+        if (!PlayerSettings.GetStaticBatchingForPlatform(target))
+            throw new BuildFailedException($"Enable {target} Static Batching before building; the fixed board pipes rely on it.");
         uint configuredAppId = 0;
         if (steam && !BallARetroSteamSettings.TryGetAppId(demo, out configuredAppId))
             throw new BuildFailedException("Configure real, separate full-game/demo App IDs in SteamSettings. IDs 0 and 480 are not accepted.");
@@ -58,8 +75,9 @@ public static class BallARetroReleaseBuild
             throw new BuildFailedException("Build Steam demos through Build-SteamDemoReview.ps1 in an isolated snapshot with product name 'Ball-A-Retro Demo'.");
         if (!demo && PlayerSettings.productName == DemoProductName)
             throw new BuildFailedException("A full-game build cannot use the demo save-data namespace.");
-        if (!Path.IsPathRooted(file) || !file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            throw new BuildFailedException("Choose an absolute Windows .exe output path.");
+        string extension = linux ? ".x86_64" : ".exe";
+        if (!Path.IsPathRooted(file) || !file.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+            throw new BuildFailedException($"Choose an absolute {target} {extension} output path.");
         file = Path.GetFullPath(file);
         string output = Path.GetDirectoryName(file);
         string assets = Path.GetFullPath(Application.dataPath) + Path.DirectorySeparatorChar;
@@ -81,26 +99,35 @@ public static class BallARetroReleaseBuild
         var steamPlugins = PluginImporter.GetAllImporters().Where(p =>
             p.isNativePlugin && (Path.GetFileName(p.assetPath).StartsWith("steam_api", StringComparison.OrdinalIgnoreCase)
                 || Path.GetFileName(p.assetPath).StartsWith("libsteam_api", StringComparison.OrdinalIgnoreCase))).ToArray();
-        // Match the Windows native library to the vendored Steamworks.NET wrapper.
+        // Match the selected native library to the vendored Steamworks.NET wrapper.
         // A second, different DLL exists under Assets/Plugins; never ship both or
         // depend on Unity's overridable-plugin priority to choose the API version.
-        const string windowsSteamPlugin = "Assets/com.rlabrecque.steamworks.net/Plugins/steam_api64.dll";
-        if (steam && !steamPlugins.Any(p => p.assetPath == windowsSteamPlugin))
-            throw new BuildFailedException("The Steamworks.NET Windows x64 native library is missing.");
+        string steamPlugin = "Assets/com.rlabrecque.steamworks.net/Plugins/" + (linux ? "libsteam_api.so" : "steam_api64.dll");
+        if (steam && !steamPlugins.Any(p => p.assetPath == steamPlugin))
+            throw new BuildFailedException($"The Steamworks.NET {target} native library is missing.");
         foreach (var plugin in steamPlugins)
         {
-            bool includeNative = steam && plugin.assetPath == windowsSteamPlugin;
+            bool includeNative = steam && plugin.assetPath == steamPlugin;
             plugin.SetIncludeInBuildDelegate(_ => includeNative);
         }
+        bool defaultGraphics = PlayerSettings.GetUseDefaultGraphicsAPIs(target);
+        GraphicsDeviceType[] originalGraphics = PlayerSettings.GetGraphicsAPIs(target);
         BuildReport report;
         try
         {
+            if (linux)
+            {
+                // Keep Vulkan for native Linux GPUs and include the OpenGL path
+                // used by Mesa-based machines and the isolated Linux play test.
+                PlayerSettings.SetUseDefaultGraphicsAPIs(target, false);
+                PlayerSettings.SetGraphicsAPIs(target, new[] { GraphicsDeviceType.Vulkan, GraphicsDeviceType.OpenGLCore });
+            }
             ActiveEvidenceDirectory = Path.Combine(Path.GetDirectoryName(output), "evidence");
-            if (demo) VerifyDemoAtlas(ActiveEvidenceDirectory);
+            if (demo) VerifyDemoAtlas(ActiveEvidenceDirectory, target);
             report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {
                 scenes = scenes,
-                locationPathName = file, target = BuildTarget.StandaloneWindows64,
+                locationPathName = file, target = target,
                 // Incremental script-only builds omit packedAssets even with a
                 // detailed report. Release validation requires the full asset inventory.
                 options = BuildOptions.DetailedBuildReport | BuildOptions.CleanBuildCache,
@@ -113,6 +140,11 @@ public static class BallARetroReleaseBuild
             ActiveEvidenceDirectory = null;
             foreach (var plugin in steamPlugins)
                 if (plugin != null) plugin.SetIncludeInBuildDelegate(null);
+            if (linux)
+            {
+                PlayerSettings.SetGraphicsAPIs(target, originalGraphics);
+                PlayerSettings.SetUseDefaultGraphicsAPIs(target, defaultGraphics);
+            }
         }
         if (report.summary.result != BuildResult.Succeeded)
             throw new BuildFailedException("Build failed. See the Unity Console and build report.");
@@ -121,7 +153,7 @@ public static class BallARetroReleaseBuild
             Path.GetFileName(p).StartsWith("steam_api", StringComparison.OrdinalIgnoreCase)
             || Path.GetFileName(p).StartsWith("libsteam_api", StringComparison.OrdinalIgnoreCase)))
             throw new BuildFailedException("STOVE output contains Steam runtime files. Do not submit this build.");
-        Debug.Log($"[Release] {(demo ? "SteamDemo" : steam ? "Steam" : "STOVE")} Windows build succeeded: {file}; {report.summary.totalSize} bytes.");
+        Debug.Log($"[Release] {(demo ? "SteamDemo" : steam ? "Steam" : "STOVE")} {target} build succeeded: {file}; {report.summary.totalSize} bytes.");
     }
 
     [Serializable] private class AssetEntry { public string path; public long packedBytes; }
@@ -136,7 +168,7 @@ public static class BallARetroReleaseBuild
         public string format;
     }
 
-    private static void VerifyDemoAtlas(string evidence)
+    private static void VerifyDemoAtlas(string evidence, BuildTarget target)
     {
         const string atlasPath = "Assets/Resources/Demo/DemoChoiceIcons.spriteatlasv2";
         var atlas = AssetDatabase.LoadAssetAtPath<SpriteAtlas>(atlasPath);
@@ -145,7 +177,7 @@ public static class BallARetroReleaseBuild
             AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Resources/Demo/" + name + ".png")).ToArray();
         if (atlas == null || importer == null || !importer.includeInBuild || originals.Any(sprite => sprite == null))
             throw new BuildFailedException("Demo choice icons and included atlas must be present.");
-        SpriteAtlasUtility.PackAtlases(new[] { atlas }, BuildTarget.StandaloneWindows64, false);
+        SpriteAtlasUtility.PackAtlases(new[] { atlas }, target, false);
         // In edit mode GetSprites returns sprites whose texture pointers still
         // reference their source PNGs. Use the same packed-page accessor as the
         // Unity 6000.0 SpriteAtlas inspector, and fail closed if that API changes.
@@ -168,6 +200,7 @@ public static class BallARetroReleaseBuild
     [Serializable] private class AssetReport
     {
         public string platform;
+        public string target;
         public uint appId;
         public string productName;
         public string[] scenes;
@@ -190,7 +223,8 @@ public static class BallARetroReleaseBuild
         string evidence = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(file)), "evidence");
         Directory.CreateDirectory(evidence);
         File.WriteAllText(Path.Combine(evidence, "packed-assets.json"), JsonUtility.ToJson(new AssetReport {
-            platform = demo ? "SteamDemo" : steam ? "Steam" : "STOVE", appId = appId, productName = PlayerSettings.productName,
+            platform = demo ? "SteamDemo" : steam ? "Steam" : "STOVE", target = report.summary.platform.ToString(),
+            appId = appId, productName = PlayerSettings.productName,
             scenes = scenes, assets = entries,
             resources = entries.Where(e => e.path.Contains("/Resources/")).Select(e => e.path).ToArray()
         }, true));

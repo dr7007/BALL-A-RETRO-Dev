@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$ArchivePath,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
-    [ValidateSet('STOVE', 'Steam', 'SteamDemo')][string]$Platform = 'STOVE'
+    [ValidateSet('STOVE', 'Steam', 'SteamDemo')][string]$Platform = 'STOVE',
+    [ValidateSet('Windows', 'Linux')][string]$TargetOS = 'Windows'
 )
 $ErrorActionPreference = 'Stop'
 $archivePath = (Resolve-Path -LiteralPath $ArchivePath).Path
@@ -9,6 +10,7 @@ $target = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\','/')
 if (Test-Path -LiteralPath $target) { throw 'Use a new upload directory.' }
 $expectedHash = ((Get-Content -LiteralPath "$archivePath.sha256" -Raw).Trim() -split '\s+')[0]
 if ((Get-FileHash -LiteralPath $archivePath).Hash -ne $expectedHash) { throw 'Archive hash mismatch.' }
+if ($TargetOS -eq 'Linux') { & "$PSScriptRoot/Set-LinuxArchiveMetadata.ps1" -ArchivePath $archivePath -VerifyOnly }
 $manifest = @(Get-Content -LiteralPath "$archivePath.files.json" -Raw | ConvertFrom-Json)
 $zip = [IO.Compression.ZipFile]::OpenRead($archivePath)
 try {
@@ -28,5 +30,9 @@ foreach($entry in $manifest) {
     if ((Get-Item -LiteralPath $file).Length -ne $entry.bytes -or
         (Get-FileHash -LiteralPath $file).Hash -ne $entry.sha256) { throw "Upload file mismatch: $($entry.path)" }
 }
-& "$PSScriptRoot/Verify-Player.ps1" -PlayerRoot $target -EvidencePath "$target.audit.json" -Platform $Platform
-Write-Output "Upload this folder: $target ($($manifest.Count) verified files)"
+& "$PSScriptRoot/Verify-Player.ps1" -PlayerRoot $target -EvidencePath "$target.audit.json" -Platform $Platform -TargetOS $TargetOS
+if ($TargetOS -eq 'Linux') {
+    Write-Output "Verified Linux content: $target ($($manifest.Count) files). Upload the original ZIP to preserve Unix executable permissions: $archivePath"
+} else {
+    Write-Output "Upload this folder: $target ($($manifest.Count) verified files)"
+}

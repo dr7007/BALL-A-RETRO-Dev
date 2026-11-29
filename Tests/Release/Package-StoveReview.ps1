@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$PlayerRoot,
     [Parameter(Mandatory = $true)][string]$OutputZip,
-    [ValidateSet('STOVE', 'Steam', 'SteamDemo')][string]$Platform = 'STOVE'
+    [ValidateSet('STOVE', 'Steam', 'SteamDemo')][string]$Platform = 'STOVE',
+    [ValidateSet('Windows', 'Linux')][string]$TargetOS = 'Windows'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $PlayerRoot).Path.TrimEnd('\', '/')
@@ -10,8 +11,9 @@ if (Test-Path -LiteralPath $zipPath) { throw 'Use a new ZIP path.' }
 if ($zipPath.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Save the ZIP outside the player folder.'
 }
-if (!(Test-Path -LiteralPath "$root/BALL-A-RETRO.exe")) { throw 'Missing player executable.' }
-& "$PSScriptRoot/Verify-Player.ps1" -PlayerRoot $root -EvidencePath "$zipPath.player-audit.json" -Platform $Platform
+$executable = if ($TargetOS -eq 'Linux') { 'BALL-A-RETRO.x86_64' } else { 'BALL-A-RETRO.exe' }
+if (!(Test-Path -LiteralPath (Join-Path $root $executable))) { throw 'Missing player executable.' }
+& "$PSScriptRoot/Verify-Player.ps1" -PlayerRoot $root -EvidencePath "$zipPath.player-audit.json" -Platform $Platform -TargetOS $TargetOS
 $files = @(Get-ChildItem -LiteralPath $root -File -Recurse | Where-Object {
     $relative = [IO.Path]::GetRelativePath($root, $_.FullName)
     $relative -notmatch '(^|[/\\])[^/\\]*_(BurstDebugInformation|BackUpThisFolderButDontShipIt)' -and
@@ -21,10 +23,15 @@ $archive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMo
 try {
     foreach ($file in $files) {
         $name = [IO.Path]::GetRelativePath($root, $file.FullName).Replace('\', '/')
-        $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $name, [IO.Compression.CompressionLevel]::Optimal)
+        $entry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $name, [IO.Compression.CompressionLevel]::Optimal)
+        if ($TargetOS -eq 'Linux') {
+            $mode = if ($name -in @($executable, 'UnityCrashHandler64') -or $name.EndsWith('.sh')) { 33261 } else { 33188 }
+            $entry.ExternalAttributes = $mode -shl 16 # regular file, Unix 0755 or 0644
+        }
     }
 }
 finally { $archive.Dispose() }
+if ($TargetOS -eq 'Linux') { & "$PSScriptRoot/Set-LinuxArchiveMetadata.ps1" -ArchivePath $zipPath }
 # Read the finished archive and compare each decompressed entry with the player file.
 $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
 $manifest = @()
