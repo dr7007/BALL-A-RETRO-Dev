@@ -306,6 +306,8 @@ public class CameraChoicesTests
         KHS_Script_ScoreManager.RaiseRoundClear();
         AssertOnlyCamera(cameraIndex);
         Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { clearedRound }));
+        Assert.That(banner.RequestedCameras, Is.EqualTo(new[] { manager.cameraGos[cameraIndex].GetComponent<Camera>() }),
+            "The banner must render through the active bonus camera, preserving its authored material compositing.");
         manager.SubCamOn(cameraIndex == 1 ? 3 : 1);
         AssertOnlyCamera(cameraIndex);
         KHS_Script_UIImgFunc.RaiseRoundUI(false);
@@ -389,6 +391,34 @@ public class CameraChoicesTests
         AssertPosition(monitor.position, maze.transform.position, "The 2F camera is outside cameraGos and must still supply the monitor's source view.");
         Assert.That(Quaternion.Angle(monitor.rotation, maze.transform.rotation), Is.LessThan(0.01f));
         Assert.That(maze.isActiveAndEnabled, Is.False, "The maze must not keep rendering over the monitor camera.");
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    public void MazeRoundBannerTargetsItsEnabledCameraOutsideTheManagedArray(int clearedRound)
+    {
+        var maze = MakeMazeView();
+        var banner = Make("Round banner").AddComponent<KHS_Script_UIImgFunc>();
+        KHS_Script_ScoreManager.Instance.Round = clearedRound;
+        KHS_Script_ScoreManager.RaiseRoundClear();
+        Assert.That(main.gameObject.activeInHierarchy, Is.True,
+            "The real second-floor switcher leaves the main GameObject active while disabling its Camera.");
+        Assert.That(main.GetComponent<Camera>().isActiveAndEnabled, Is.False);
+        Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { clearedRound }));
+        Assert.That(banner.RequestedCameras, Is.EqualTo(new[] { maze }),
+            "The separate enabled 2F camera must receive the banner, rather than the inactive main camera.");
+    }
+
+    [Test]
+    public void MainRoundBannerIgnoresTheDisabledSecondFloorCamera()
+    {
+        var maze = MakeMazeView();
+        rig.GetComponent<CJS_Script_CameraSwitcher>().ToMain();
+        var banner = Make("Round banner").AddComponent<KHS_Script_UIImgFunc>();
+        KHS_Script_ScoreManager.RaiseRoundClear();
+        Assert.That(maze.gameObject.activeInHierarchy, Is.True);
+        Assert.That(maze.isActiveAndEnabled, Is.False);
+        Assert.That(banner.RequestedCameras, Is.EqualTo(new[] { main.GetComponent<Camera>() }));
     }
 
     [UnityTest]
@@ -615,6 +645,8 @@ public class CameraChoicesTests
         yield return new WaitForSecondsRealtime(0.2f);
         Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }),
             "The intro must request the first zero-based banner exactly once.");
+        Assert.That(banner.RequestedCameras, Is.EqualTo(new[] { main.GetComponent<Camera>() }),
+            "The first banner must target the restored main camera, not the outgoing monitor.");
     }
 
     [UnityTest]
@@ -835,6 +867,8 @@ public class CameraChoicesTests
             yield return null;
         }
         Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }), "Retry must request round one exactly once.");
+        Assert.That(banner.RequestedCameras, Is.EqualTo(new[] { main.GetComponent<Camera>() }),
+            "Retry and initial intro must bind round one to the enabled gameplay camera before displaying it.");
         Assert.That(banner.IsVisible, Is.True);
         Assert.That(IsChoiceOpen, Is.False);
     }
@@ -866,6 +900,7 @@ public class CameraChoicesTests
         Assert.That(score.RoundRespone(), Is.EqualTo(clearedRound));
         Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { expectedIndex }),
             "Clearing round 1/2 must show the round 2/3 image, not repeat the completed round.");
+        Assert.That(banner.RequestedCameras, Is.EqualTo(new[] { main.GetComponent<Camera>() }));
     }
 
     [UnityTest]

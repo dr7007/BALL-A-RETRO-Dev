@@ -636,8 +636,9 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             Check(ActiveViewCamera() == expectedCamera && Time.timeScale == 0,
                 "Round " + expectedRound + suffix + " retains its bonus camera with gameplay paused");
             Canvas bannerCanvas = active[0].canvas.rootCanvas;
-            Check(bannerCanvas.isActiveAndEnabled && bannerCanvas.renderMode == RenderMode.ScreenSpaceOverlay,
-                "Round " + expectedRound + suffix + " banner renders independently of the disabled main camera");
+            Check(bannerCanvas.isActiveAndEnabled && bannerCanvas.renderMode == RenderMode.ScreenSpaceCamera
+                && bannerCanvas.worldCamera == expectedCamera,
+                "Round " + expectedRound + suffix + " preserves authored compositing on the active bonus camera");
         }
         Capture("demo-round-" + expectedRound + suffix);
     }

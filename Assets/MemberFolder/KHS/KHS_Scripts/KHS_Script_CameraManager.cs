@@ -155,6 +155,25 @@ public class KHS_Script_CameraManager : MonoBehaviour
         return true;
     }
 
+    private Camera GetGameplayCamera()
+    {
+        // The upper-floor camera is managed by its own component and is not in
+        // cameraGos. Main can remain active in the hierarchy but be disabled.
+        var floorSwitcher = GetComponent<CJS_Script_CameraSwitcher>();
+        if (floorSwitcher != null && floorSwitcher.mazeCam != null
+            && floorSwitcher.mazeCam.isActiveAndEnabled)
+            return floorSwitcher.mazeCam;
+
+        if (cameraGos != null)
+            for (int i = 0; i < cameraGos.Length; i++)
+            {
+                if (i == 2 || cameraGos[i] == null) continue;
+                var camera = cameraGos[i].GetComponent<Camera>();
+                if (camera != null && camera.isActiveAndEnabled) return camera;
+            }
+        return null;
+    }
+
     void OnGameEnded() => gameEnded = true;
 
     private void OnRunReset()
@@ -484,7 +503,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
         if (roundUI == null) return false;
         firstRoundBannerActive = true;
         Time.timeScale = 0f;
-        roundUI.StartRoundFunc(scoreManager.RoundRespone() - 1);
+        roundUI.StartRoundFunc(scoreManager.RoundRespone() - 1, GetGameplayCamera());
         return true;
     }
 
@@ -583,7 +602,7 @@ public class KHS_Script_CameraManager : MonoBehaviour
         {
             // ScoreManager advances only after this banner closes. Its current
             // one-based round is the upcoming banner's zero-based index.
-            roundUI.StartRoundFunc(scoreManager.RoundRespone());
+            roundUI.StartRoundFunc(scoreManager.RoundRespone(), GetGameplayCamera());
         }
     }
 

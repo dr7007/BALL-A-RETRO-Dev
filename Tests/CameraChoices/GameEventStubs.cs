@@ -41,13 +41,15 @@ public class KHS_Script_ScoreManager : MonoBehaviour
 public class KHS_Script_UIImgFunc : MonoBehaviour
 {
     public readonly System.Collections.Generic.List<int> RequestedRounds = new System.Collections.Generic.List<int>();
+    public readonly System.Collections.Generic.List<Camera> RequestedCameras = new System.Collections.Generic.List<Camera>();
     public bool SimulateLifecycle;
     public bool IsVisible { get; private set; }
     public static event Action<bool> RoundUIEvt;
     public static void RaiseRoundUI(bool active) => RoundUIEvt?.Invoke(active);
-    public void StartRoundFunc(int round)
+    public void StartRoundFunc(int round, Camera presentationCamera = null)
     {
         RequestedRounds.Add(round);
+        RequestedCameras.Add(presentationCamera);
         if (!SimulateLifecycle) return;
         IsVisible = true;
         Time.timeScale = 0f;

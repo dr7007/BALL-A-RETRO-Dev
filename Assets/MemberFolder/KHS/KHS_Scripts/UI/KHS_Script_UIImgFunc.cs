@@ -22,18 +22,6 @@ public class KHS_Script_UIImgFunc : MonoBehaviour
     [SerializeField, Tooltip("완전히 열린 후 대기 시간(초)")]
     private float holdDuration = 2.0f;
 
-    private void Awake()
-    {
-        // Round banners belong to the screen, regardless of which bonus/floor
-        // camera is currently rendering. The scene used to bind this to Main.
-        var canvas = GetComponent<Canvas>();
-        if (canvas != null)
-        {
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.worldCamera = null;
-        }
-    }
-
     void Start()
     {
         List<GameObject> childObjects = new List<GameObject>();
@@ -61,13 +49,19 @@ public class KHS_Script_UIImgFunc : MonoBehaviour
         
     }
 
-    public void StartRoundFunc(int _round)
+    public void StartRoundFunc(int _round, Camera presentationCamera = null)
     {
         if (_round < 0 || _round >= roundImgGos.Length)
         {
             Debug.LogError($"[UIImgFunc] 잘못된 round 인덱스 {_round}");
             return;
         }
+
+        // Keep the authored camera-space material/compositing. Overlay rendering
+        // changes the banner's appearance; only its target camera should change.
+        var canvas = GetComponent<Canvas>();
+        if (canvas != null && presentationCamera != null)
+            canvas.worldCamera = presentationCamera;
 
         StartCoroutine(StartRoundCoroutine(_round));
     }
