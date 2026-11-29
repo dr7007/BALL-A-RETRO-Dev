@@ -3,24 +3,22 @@ using UnityEngine;
 
 public class KHS_Script_UIToRound : MonoBehaviour
 {
-    private KHS_Script_ScoreManager scoreManager;
     [SerializeField]
     private TextMeshProUGUI tmp;
-
-
-
     private void OnEnable()
     {
         KHS_Script_ScoreManager.Next_Round_Init += UpdateUIRound;
+        KHS_Script_ScoreManager.OnScoreChanged += OnScoreChanged;
+        UpdateUIRound();
     }
     private void OnDisable()
     {
         KHS_Script_ScoreManager.Next_Round_Init -= UpdateUIRound;
+        KHS_Script_ScoreManager.OnScoreChanged -= OnScoreChanged;
     }
-    // Start is called once before the first execution of Update after the MonoBehaviour is created
-    void Awake()
+    private void Awake()
     {
-        scoreManager = FindAnyObjectByType<KHS_Script_ScoreManager>();
+        if (tmp == null) tmp = GetComponent<TextMeshProUGUI>();
     }
 
     private void Start()
@@ -28,13 +26,13 @@ public class KHS_Script_UIToRound : MonoBehaviour
         UpdateUIRound();
     }
 
-    // Update is called once per frame
-    void Update()
-    {
-        
-    }
+    private void OnScoreChanged(int _) => UpdateUIRound();
+
     private void UpdateUIRound()
     {
-        tmp.text = $"{scoreManager.RoundRespone()}";
+        // The HUD may start before ScoreManager or be hidden during a transition.
+        var manager = KHS_Script_ScoreManager.Instance;
+        if (manager != null && tmp != null)
+            tmp.text = $"{manager.RoundRespone()}";
     }
 }

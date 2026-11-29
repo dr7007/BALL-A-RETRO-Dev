@@ -228,6 +228,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(ball.GetBallCount() == 2 && BallARetroDemoRun.BlocksLaunch, "New demo run has two balls and starter launch gate");
         yield return WaitFor(() => (string)Read(PSH_Script_DialogueUI.Instance, "currentCutsceneId") == "Intro", "Normal first-run intro reaches dialogue");
         PSH_Script_DialogueUI.Instance.SkipDialogue();
+        yield return VerifyRoundBanner(1);
         yield return WaitFor(() => IsChoiceOpen, "Intro camera return and first round banner open starter");
         yield return new WaitForSecondsRealtime(2.2f);
         CheckChoiceView("starter");
@@ -255,6 +256,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
                 if (score.IsPlaying && score.RoundRespone() == before)
                     yield return new WaitForSeconds(bumpers.Max(b => b.waitTime) + .05f);
             }
+            yield return VerifyRoundBanner(targetRound);
             yield return WaitFor(() => score.RoundRespone() == targetRound && IsChoiceOpen,
                 "Accepted bumper scoring reaches round " + targetRound + " and its serialized choice button");
             yield return new WaitForSecondsRealtime(2.2f);
@@ -373,6 +375,33 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     PSH_Script_QuickChoiceOnOff FindDrawer()
         => Object.FindFirstObjectByType<PSH_Script_QuickChoiceOnOff>(FindObjectsInactive.Include);
 
+    IEnumerator VerifyRoundBanner(int expectedRound, string suffix = "")
+    {
+        var banner = Object.FindFirstObjectByType<KHS_Script_UIImgFunc>();
+        Check(banner != null, "Actual scene contains its round banner controller");
+        var images = banner.GetComponentsInChildren<Image>(true)
+            .Where(image => image.name.StartsWith("Image_Round", StringComparison.Ordinal)).ToArray();
+        Check(images.Length == 3, "Authored banner contains the three round images");
+        yield return WaitFor(() => images.Any(image => image.gameObject.activeInHierarchy),
+            "Actual flow opens the round " + expectedRound + suffix + " banner");
+        var active = images.Where(image => image.gameObject.activeInHierarchy).ToArray();
+        string expectedName = "Image_Round" + expectedRound;
+        Check(active.Length == 1 && active[0].name == expectedName,
+            "Round " + expectedRound + suffix + " activates only " + expectedName);
+        var material = active[0].material;
+        var texture = material != null && material.HasProperty("_MainTex") ? material.GetTexture("_MainTex") : null;
+        Check(texture != null && texture.name == "Round_1920-732_" + expectedRound,
+            "Round " + expectedRound + suffix + " uses its matching authored numeral texture");
+        // Observe the real unscaled opening animation; never force the image or
+        // score state to manufacture a screenshot of the expected round.
+        yield return new WaitForSecondsRealtime(1.05f);
+        Check(active[0].gameObject.activeInHierarchy
+            && images.Count(image => image.gameObject.activeInHierarchy) == 1
+            && material.HasProperty("_Progress") && material.GetFloat("_Progress") >= .99f,
+            "Round " + expectedRound + suffix + " remains fully visible after its opening animation");
+        Capture("demo-round-" + expectedRound + suffix);
+    }
+
     IEnumerator VerifyChoiceDrawer(bool fullLayout)
     {
         var drawer = FindDrawer();
@@ -472,12 +501,22 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             .Single(c => ((CJS_ChoiceData)Read(c, "data")).funcIdx == id);
         card.GetComponent<Button>().onClick.Invoke();
         card.GetComponent<Button>().onClick.Invoke();
+        // Retry opens its starter directly; its first banner appears when that
+        // choice returns the camera to gameplay, after the actual card callback.
+        if (gameLoads > 1 && expectedPicks == 1)
+            yield return VerifyRoundBanner(1, "-retry");
         yield return WaitFor(() => !IsChoiceOpen && cameras.cameraGos[0].activeInHierarchy && Time.timeScale == 1,
             "Choice returns to sole gameplay camera without hidden delay", 12);
         Check(cameras.cameraGos.Count(c => c.activeInHierarchy) == 1 && !Cursor.visible,
             "Card selection restores gameplay input and hides pointer");
         Check(((GameObject)Read(choices, "gameUICanvasGo")).activeInHierarchy,
             "Choice completion restores actual gameplay HUD");
+        Check(score.RoundRespone() == expectedPicks,
+            "Round " + expectedPicks + " choice returns to the matching actual round state");
+        var roundHud = Object.FindObjectsByType<KHS_Script_UIToRound>(FindObjectsSortMode.None);
+        Check(roundHud.Length > 0 && roundHud.All(ui => ui.GetComponent<TMPro.TMP_Text>().text == expectedPicks.ToString()),
+            "Visible round HUD shows " + expectedPicks + " after its choice completes");
+        Capture("demo-round-" + expectedPicks + "-hud" + (gameLoads > 1 ? "-retry" : ""));
         if (expectedPicks == 1)
         {
             var ballHud = Object.FindObjectsByType<KHS_Script_UIToBall>(FindObjectsSortMode.None);

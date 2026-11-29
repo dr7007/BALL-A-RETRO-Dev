@@ -25,15 +25,20 @@ public class KHS_Script_ScoreManager : MonoBehaviour
     void Awake() => Instance = this;
     void OnDestroy() { if (Instance == this) Instance = null; }
     public static event Action OnGameClear, OnGameOver, Round_Clear;
+    public static event Action Next_Round_Init, UILateUpdate;
+    public static event Action<int> OnScoreChanged;
     public static void RaiseGameOver() => OnGameOver?.Invoke();
     public static void RaiseRoundClear() => Round_Clear?.Invoke();
+    public static void RaiseNextRoundInit() => Next_Round_Init?.Invoke();
+    public static void RaiseScoreChanged() => OnScoreChanged?.Invoke(0);
     public int RoundRespone() => Round;
 }
 public class KHS_Script_UIImgFunc : MonoBehaviour
 {
+    public readonly System.Collections.Generic.List<int> RequestedRounds = new System.Collections.Generic.List<int>();
     public static event Action<bool> RoundUIEvt;
     public static void RaiseRoundUI(bool active) => RoundUIEvt?.Invoke(active);
-    public void StartRoundFunc(int round) { }
+    public void StartRoundFunc(int round) => RequestedRounds.Add(round);
 }
 public static class KHS_Script_PortalController
 {

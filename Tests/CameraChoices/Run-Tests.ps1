@@ -47,10 +47,19 @@ Copy-Item -LiteralPath "$sourceRoot/ProjectSettings/ProjectVersion.txt", "$sourc
     } else { Copy-Item -LiteralPath "$sourceRoot/$source" -Destination "$outputPath/Assets/Runtime" }
 }
 Copy-Item -LiteralPath "$PSScriptRoot/GameEventStubs.cs" -Destination "$outputPath/Assets/Runtime"
+$roundHudSource = 'Assets/MemberFolder/KHS/KHS_Scripts/UI/KHS_Script_UIToRound.cs'
+if ($Baseline) {
+    $oldSource = & git -C $sourceRoot show "HEAD:$roundHudSource"
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read baseline round HUD from HEAD.' }
+    $oldSource | Set-Content -LiteralPath "$outputPath/Assets/Runtime/KHS_Script_UIToRound.cs" -Encoding utf8
+} else { Copy-Item -LiteralPath "$sourceRoot/$roundHudSource" -Destination "$outputPath/Assets/Runtime" }
 Copy-Item -LiteralPath "$PSScriptRoot/DemoRunInactiveFixture.cs", "$sourceRoot/Assets/Public/Platform/BallARetroPlatform.cs" -Destination "$outputPath/Assets/Runtime"
 Copy-Item -LiteralPath "$sourceRoot/Assets/Public/UI_Public/Scripts/PSH_Script_GameplayInput.cs" -Destination "$outputPath/Assets/Runtime"
 Copy-Item "$sourceRoot/Assets/Public/UI_Public/Scripts/PSH_Script_Local*.cs" "$outputPath/Assets/Runtime"
 Copy-Item -LiteralPath "$PSScriptRoot/CameraChoicesTests.cs" -Destination "$outputPath/Assets/Tests"
+# The round HUD creates real TMP components. Include their authored settings and
+# default font so a headless test never opens TMP's resource importer window.
+Copy-Item -LiteralPath "$sourceRoot/Assets/TextMesh Pro" -Destination "$outputPath/Assets/TextMesh Pro" -Recurse
 @{ name = 'BallARetro.CameraChoicesUnderTest'; references = @('UnityEngine.UI', 'Unity.TextMeshPro', 'Unity.Localization') } | ConvertTo-Json | Set-Content -LiteralPath "$outputPath/Assets/Runtime/CameraChoicesUnderTest.asmdef" -Encoding utf8
 @{ name = 'BallARetro.CameraChoicesTests'; references = @('BallARetro.CameraChoicesUnderTest', 'UnityEngine.UI', 'Unity.TextMeshPro', 'Unity.Localization'); optionalUnityReferences = @('TestAssemblies'); autoReferenced = $false } | ConvertTo-Json | Set-Content -LiteralPath "$outputPath/Assets/Tests/CameraChoicesTests.asmdef" -Encoding utf8
 

@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using NUnit.Framework;
+using TMPro;
 using UnityEngine;
 using UnityEngine.TestTools;
 using UnityEngine.UI;
@@ -449,6 +450,93 @@ public class CameraChoicesTests
         KHS_Script_UIImgFunc.RaiseRoundUI(true);
         yield return null;
         Assert.That(Time.timeScale, Is.Zero, "Only the banner completion may resume gameplay.");
+    }
+
+    [UnityTest]
+    public IEnumerator IntroCameraReturnRequestsTheFirstRoundBanner()
+    {
+        var banner = Make("Round banner").AddComponent<KHS_Script_UIImgFunc>();
+        manager.MonitorOn();
+        yield return new WaitForSecondsRealtime(0.2f);
+        manager.MonitorOffAfterDialogue("Intro");
+        yield return new WaitForSecondsRealtime(0.2f);
+        Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { 0 }),
+            "The intro must request the first zero-based banner exactly once.");
+    }
+
+    [TestCase(1, 1)]
+    [TestCase(2, 2)]
+    public void RoundClearRequestsTheUpcomingBannerBeforeScoreStateAdvances(int clearedRound, int expectedIndex)
+    {
+        var score = KHS_Script_ScoreManager.Instance;
+        score.Round = clearedRound;
+        var banner = Make("Round banner").AddComponent<KHS_Script_UIImgFunc>();
+        // The production score manager raises Round_Clear BEFORE incrementing
+        // the round; advancement waits for this banner/camera flow to finish.
+        KHS_Script_ScoreManager.RaiseRoundClear();
+        KHS_Script_UIImgFunc.RaiseRoundUI(false);
+        Assert.That(score.RoundRespone(), Is.EqualTo(clearedRound));
+        Assert.That(banner.RequestedRounds, Is.EqualTo(new[] { expectedIndex }),
+            "Clearing round 1/2 must show the round 2/3 image, not repeat the completed round.");
+    }
+
+    [UnityTest]
+    public IEnumerator RoundHudStartingBeforeScoreInitializationRefreshesToOne()
+    {
+        var score = KHS_Script_ScoreManager.Instance;
+        score.Round = 0;
+        var label = MakeRoundHud();
+        // Allow Unity's scheduled Start to finish while the score is still 0.
+        // No later lifecycle callback may conceal a missing initialization event.
+        yield return null;
+        Assert.That(label.text, Is.EqualTo("0"), "The fixture must first render the uninitialized round.");
+        // ScoreManager.Start initializes round 1 then emits OnScoreChanged.
+        score.Round = 1;
+        KHS_Script_ScoreManager.RaiseScoreChanged();
+        Assert.That(label.text, Is.EqualTo("1"), "An earlier HUD Start must not leave round 0 on screen.");
+    }
+
+    [Test]
+    public void RoundHudStartingAfterScoreInitializationShowsOne()
+    {
+        KHS_Script_ScoreManager.Instance.Round = 1;
+        KHS_Script_ScoreManager.RaiseScoreChanged();
+        Assert.That(MakeRoundHud().text, Is.EqualTo("1"));
+    }
+
+    [TestCase(1)]
+    [TestCase(2)]
+    [TestCase(3)]
+    public void RoundHudShowsEachInitializedRound(int round)
+    {
+        var label = MakeRoundHud();
+        KHS_Script_ScoreManager.Instance.Round = round;
+        KHS_Script_ScoreManager.RaiseNextRoundInit();
+        Assert.That(label.text, Is.EqualTo(round.ToString()));
+    }
+
+    [TestCase(2)]
+    [TestCase(3)]
+    public void RoundHudReenabledAfterTransitionRefreshesItsNumber(int round)
+    {
+        var label = MakeRoundHud();
+        label.gameObject.SetActive(false);
+        KHS_Script_ScoreManager.Instance.Round = round;
+        KHS_Script_ScoreManager.RaiseNextRoundInit();
+        label.gameObject.SetActive(true);
+        Assert.That(label.text, Is.EqualTo(round.ToString()), "A hidden HUD can miss the round event but must refresh when shown.");
+    }
+
+    private TextMeshProUGUI MakeRoundHud()
+    {
+        var go = Make("Round number", typeof(RectTransform));
+        go.SetActive(false);
+        var label = go.AddComponent<TextMeshProUGUI>();
+        var hud = go.AddComponent<KHS_Script_UIToRound>();
+        SetField(hud, "tmp", label);
+        go.SetActive(true);
+        typeof(KHS_Script_UIToRound).GetMethod("Start", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(hud, null);
+        return label;
     }
 
     private CJS_TutorialCameraFocus MakeFocus()

@@ -508,7 +508,9 @@ public class KHS_Script_CameraManager : MonoBehaviour
 
         if (roundUI != null)
         {
-            roundUI.StartRoundFunc(scoreManager.RoundRespone() - 1);
+            // ScoreManager advances only after this banner closes. Its current
+            // one-based round is the upcoming banner's zero-based index.
+            roundUI.StartRoundFunc(scoreManager.RoundRespone());
         }
     }
 
