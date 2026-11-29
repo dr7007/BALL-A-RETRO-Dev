@@ -351,6 +351,13 @@ public class KHS_Script_ScoreManager : MonoBehaviour
     public bool IsTutorialRun { get; private set; }
     private int tutorialScoreGoal;
 
+    private double? runStartedAt;
+    private double? runFinishedAt;
+    // Preserve the scaled-time pause policy, but measure only this run.
+    public double RunElapsedSeconds => runStartedAt.HasValue
+        ? Math.Max(0d, (runFinishedAt ?? Time.timeAsDouble) - runStartedAt.Value)
+        : 0d;
+
     public void ConfigureTutorial(int goal)
     {
         IsTutorialRun = true;
@@ -443,6 +450,8 @@ public class KHS_Script_ScoreManager : MonoBehaviour
     // Both outcomes freeze the same score before notifying UI, effects or ranking.
     private void FinishRun(bool cleared)
     {
+        // Freeze before result callbacks can start endings or change time scale.
+        if (!runFinishedAt.HasValue) runFinishedAt = Time.timeAsDouble;
         int finalScore = curScore;
 
         foreach (var score in currentgameScores ?? Array.Empty<int>())
@@ -577,6 +586,8 @@ public class KHS_Script_ScoreManager : MonoBehaviour
 
     void Start()
     {
+        runStartedAt = Time.timeAsDouble;
+        runFinishedAt = null;
         for (int i = 0; i < goalRound; i++) currentgameScores.SetValue(0, i);
         ChangingMainCam();
 

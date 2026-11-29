@@ -11,12 +11,11 @@ public class KHS_Script_UIToFinal : MonoBehaviour
     [SerializeField]
     private TextMeshProUGUI roundTmp;
 
-    private KHS_Script_ScoreManager scoreManager;
-
     private void OnEnable()
     {
         KHS_Script_ScoreManager.OnGameClear += GetFinalInfomation;
         KHS_Script_ScoreManager.OnGameOver += GetFinalInfomation;
+        RefreshCompletedRun();
     }
     private void OnDisable()
     {
@@ -24,29 +23,22 @@ public class KHS_Script_UIToFinal : MonoBehaviour
         KHS_Script_ScoreManager.OnGameOver -= GetFinalInfomation;
     }
 
-    // Start is called once before the first execution of Update after the MonoBehaviour is created
-    void Start()
-    {
-        
-        scoreManager = FindAnyObjectByType<KHS_Script_ScoreManager>();
-    }
+    private void Start() => RefreshCompletedRun();
 
-    // Update is called once per frame
-    void Update()
+    private void RefreshCompletedRun()
     {
-        
+        var manager = KHS_Script_ScoreManager.Instance;
+        if (manager != null && manager.HasEnded) GetFinalInfomation();
     }
 
     private void GetFinalInfomation()
     {
-        int m = 0;
-        int s = 0;
-        float temp = Time.time;
-        m = (int)(temp / 60);
-        s = (int)(temp % 60);
+        var scoreManager = KHS_Script_ScoreManager.Instance;
+        if (scoreManager == null) return;
+        long totalSeconds = (long)scoreManager.RunElapsedSeconds;
 
-        timeMTmp.text = $"{m}";
-        timeSTmp.text = $"{s}";
+        timeMTmp.text = $"{totalSeconds / 60}";
+        timeSTmp.text = $"{totalSeconds % 60}";
         roundTmp.text = $"{scoreManager.RoundRespone()}";
     }
 }

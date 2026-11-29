@@ -92,6 +92,8 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     float started;
     int retrySignals;
     int gameLoads;
+    double gameSceneLoadedAt;
+    readonly RunTimingEvidence runTiming = new();
     CJS_Script_ChoiceUIController choices;
     KHS_Script_CameraManager cameras;
     YJ_Script_BallController ball;
@@ -123,6 +125,12 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         public string[] stack;
     }
     [Serializable] sealed class NativeCaptureState { public bool written; public string note; }
+    [Serializable] sealed class RunTimingEvidence
+    {
+        public double firstRunSeconds, retrySecondsAtBind, retrySceneLoadedAt;
+        public double finalRunSeconds, sceneElapsedAtFinish, globalSecondsAtFinish, globalSecondsAfterEnding;
+        public string displayedMinutes, displayedSeconds;
+    }
     void Awake()
     {
         DontDestroyOnLoad(gameObject);
@@ -136,6 +144,9 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     void SeedAuditOffers(Scene scene, LoadSceneMode mode)
     {
         if (scene.name != "Main_Scene_Game") return;
+        // Independent observation: sceneLoaded precedes the new manager's Start.
+        // Do not read or modify the production timer's private timestamps.
+        gameSceneLoadedAt = Time.timeAsDouble;
         var roller = Object.FindFirstObjectByType<CJS_Script_ChoiceRoller>();
         Check(roller != null && (int)Read(roller, "seed") == 0,
             "Authored gameplay uses a fresh random sequence rather than a fixed seed");
@@ -290,6 +301,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         yield return VerifyChoiceDrawer(true);
 
         var previous = score;
+        runTiming.firstRunSeconds = score.RunElapsedSeconds;
         Object.FindFirstObjectByType<KHS_Script_ResetController>().GameResetFunc();
         yield return WaitFor(() => KHS_Script_ScoreManager.Instance != null && KHS_Script_ScoreManager.Instance != previous,
             "Real retry action reloads score and run state");
@@ -320,6 +332,11 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(ball.GetBallCount() == 1 && !score.HasEnded, "First public drain preserves the demo run");
         score.HandleBallOut(ball);
         Check(score.HasEnded && !score.IsClearResult, "Second public drain triggers the actual failure ending");
+        double finalRunSeconds = score.RunElapsedSeconds;
+        runTiming.finalRunSeconds = finalRunSeconds;
+        runTiming.globalSecondsAtFinish = Time.timeAsDouble;
+        runTiming.sceneElapsedAtFinish = Time.timeAsDouble - gameSceneLoadedAt;
+        CheckRunClockMatchesScene("Final duration before ending sequence", finalRunSeconds);
         yield return WaitFor(() => (string)Read(PSH_Script_DialogueUI.Instance, "currentCutsceneId") == "Ending2",
             "Actual failure sequence reaches its ending dialogue");
         PSH_Script_DialogueUI.Instance.SkipDialogue();
@@ -338,6 +355,19 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             "Actual result retry button is enabled after ending dialogue");
         Check(BallARetroPersonalRecordStore.Read(string.Empty, "Classic", 1).Length == 1 && !SteamManager.Initialized,
             "Result saves audit-only personal best without initializing Steam");
+        runTiming.globalSecondsAfterEnding = Time.timeAsDouble;
+        Check(runTiming.globalSecondsAfterEnding > runTiming.globalSecondsAtFinish + 1,
+            "The real glitch and ending advance the global scaled clock after the run ends");
+        Check(Math.Abs(score.RunElapsedSeconds - finalRunSeconds) < .000001,
+            "Final run duration stays frozen throughout the real ending sequence");
+        var finalInfo = Object.FindFirstObjectByType<KHS_Script_UIToFinal>(FindObjectsInactive.Include);
+        Check(finalInfo != null, "Actual result contains its authored minutes and seconds presenter");
+        CheckFinalDurationText(finalInfo, finalRunSeconds);
+        finalInfo.enabled = false;
+        finalInfo.enabled = true;
+        CheckFinalDurationText(finalInfo, finalRunSeconds);
+        Check(finalRunSeconds + 1 < runTiming.globalSecondsAtFinish,
+            "Displayed result excludes time accumulated before this game scene loaded");
         Canvas.ForceUpdateCanvases();
         Check(result.GetComponentInParent<Canvas>().rootCanvas.renderMode == RenderMode.ScreenSpaceOverlay,
             "Actual result root remains ScreenSpaceOverlay and ignores world geometry depth");
@@ -358,6 +388,14 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         cameras = Object.FindFirstObjectByType<KHS_Script_CameraManager>();
         choices = Object.FindFirstObjectByType<CJS_Script_ChoiceUIController>(FindObjectsInactive.Include);
         Check(score && ball && cameras && choices, "Game scene contains actual score, ball, cameras and choice controller");
+        CheckRunClockMatchesScene("Run " + gameLoads + " timer after actual scene load", score.RunElapsedSeconds);
+        if (gameLoads > 1)
+        {
+            runTiming.retrySecondsAtBind = score.RunElapsedSeconds;
+            runTiming.retrySceneLoadedAt = gameSceneLoadedAt;
+            Check(runTiming.firstRunSeconds > score.RunElapsedSeconds + 1,
+                "Actual retry creates a fresh timer instead of carrying over the previous run");
+        }
         ball.GetComponent<Rigidbody>().isKinematic = true;
         content = (Transform)Read(choices, "content");
         Check((YJ_Script_BallController)Read(choices, "ballCon") == ball
@@ -374,6 +412,28 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     bool IsChoiceOpen => choices != null && (bool)Read(choices, "isOpen");
     PSH_Script_QuickChoiceOnOff FindDrawer()
         => Object.FindFirstObjectByType<PSH_Script_QuickChoiceOnOff>(FindObjectsInactive.Include);
+
+    void CheckRunClockMatchesScene(string label, double actualSeconds)
+    {
+        double sceneSeconds = Time.timeAsDouble - gameSceneLoadedAt;
+        // Start can occur one frame after sceneLoaded; allow that frame only.
+        Check(actualSeconds >= 0 && actualSeconds <= sceneSeconds + .001
+            && sceneSeconds - actualSeconds <= Time.maximumDeltaTime + .05,
+            label + ": run=" + actualSeconds.ToString("F3") + "s, independent scene=" + sceneSeconds.ToString("F3") + "s");
+    }
+
+    void CheckFinalDurationText(KHS_Script_UIToFinal finalInfo, double finalRunSeconds)
+    {
+        var minutes = (TMPro.TMP_Text)Read(finalInfo, "timeMTmp");
+        var seconds = (TMPro.TMP_Text)Read(finalInfo, "timeSTmp");
+        int wholeSeconds = (int)Math.Floor(finalRunSeconds);
+        Check(minutes != null && seconds != null
+            && int.TryParse(minutes.text, out int displayedMinutes) && displayedMinutes == wholeSeconds / 60
+            && int.TryParse(seconds.text, out int displayedSeconds) && displayedSeconds == wholeSeconds % 60,
+            "Actual result minutes and seconds equal this run's frozen duration");
+        runTiming.displayedMinutes = minutes.text;
+        runTiming.displayedSeconds = seconds.text;
+    }
 
     IEnumerator VerifyRoundBanner(int expectedRound, string suffix = "")
     {
@@ -594,6 +654,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         SceneManager.sceneLoaded -= SeedAuditOffers;
         try
         {
+            File.WriteAllText(Path.Combine(output, "run-timing-evidence.json"), JsonUtility.ToJson(runTiming, true));
             File.WriteAllText(Path.Combine(output, "demo-scene-audit.json"), JsonUtility.ToJson(new Report {
                 success = errors.Count == 0, checks = checks.ToArray(), errors = errors.ToArray()
             }, true));
