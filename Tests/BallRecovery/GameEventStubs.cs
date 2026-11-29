@@ -44,8 +44,46 @@ public sealed class KHS_Script_CameraManager : MonoBehaviour
 {
     public static event Action<bool> MonitorEvt;
     public static bool IsRoundCameraReady = true;
+    public bool CanEmergencyRecovery = true;
     public GameObject[] cameraGos;
     public static void SetMonitor(bool open) => MonitorEvt?.Invoke(open);
+    void OnEnable() => KHS_Script_PlincoFunction.ReturnPortalEvt += ReturnToMain;
+    void OnDisable() => KHS_Script_PlincoFunction.ReturnPortalEvt -= ReturnToMain;
+    void ReturnToMain()
+    {
+        for (int i = 0; i < cameraGos.Length; i++) cameraGos[i].SetActive(i == 0);
+    }
+}
+public sealed class YJ_Script_RoulettePhysicsController : MonoBehaviour
+{
+    public bool IsSequenceInProgress;
+    public int EmergencyResets;
+    public void ResetForEmergencyRecovery()
+    {
+        EmergencyResets++;
+        IsSequenceInProgress = false;
+    }
+}
+public sealed class KHS_Script_PlincoFunction : MonoBehaviour
+{
+    public static event Action ReturnPortalEvt;
+    public static int EmergencyReturns;
+    public bool IsSettlementInProgress;
+    public static void NotifyEmergencyReturn()
+    {
+        EmergencyReturns++;
+        ReturnPortalEvt?.Invoke();
+    }
+}
+public sealed class KHS_Script_CameraRoulette : MonoBehaviour
+{
+    public bool Tracking = true;
+    public int Stops;
+    public void StopTrackingForEmergencyRecovery()
+    {
+        Tracking = false;
+        Stops++;
+    }
 }
 public static class KHS_Script_UIImgFunc
 {

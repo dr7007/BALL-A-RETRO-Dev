@@ -3,11 +3,12 @@ param(
     [Parameter(Mandatory = $true)][string]$EvidenceRoot,
     [switch]$ResultOnly,
     [switch]$RecoveryOnly,
+    [switch]$BonusRecoveryOnly,
     [switch]$NativeEditor,
     [string]$UnityPath = 'C:\Program Files\Unity\Hub\Editor\6000.0.60f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
-if ($ResultOnly -and $RecoveryOnly) { throw 'Choose ResultOnly or RecoveryOnly, not both.' }
+if (@($ResultOnly, $RecoveryOnly, $BonusRecoveryOnly).Where({ $_ }).Count -gt 1) { throw 'Choose only one focused audit mode.' }
 $source = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path.TrimEnd('\', '/')
 $project = (Resolve-Path -LiteralPath $ProjectRoot).Path.TrimEnd('\', '/')
 $evidence = [IO.Path]::GetFullPath($EvidenceRoot).TrimEnd('\', '/')
@@ -67,6 +68,7 @@ try {
     else { $arguments = @('-batchmode') + $arguments }
     if ($ResultOnly) { $arguments += '-auditResultOnly' }
     if ($RecoveryOnly) { $arguments += '-auditRecoveryOnly' }
+    if ($BonusRecoveryOnly) { $arguments += '-auditBonusRecoveryOnly' }
     $process = Start-Process -FilePath $UnityPath -ArgumentList $arguments -WindowStyle Hidden -PassThru
     Write-Output "Scene probe Unity process: $($process.Id)"
     if (!$process.WaitForExit(900000)) {

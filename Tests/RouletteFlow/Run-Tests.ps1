@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$OutputRoot,
     [switch]$Baseline,
+    [switch]$SettlementOnly,
     [string]$UnityPath = 'C:\Program Files\Unity\Hub\Editor\6000.0.60f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
@@ -29,17 +30,23 @@ while ($pending.Count -gt 0) {
 }
 @{ dependencies = $dependencies } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath "$outputPath/Packages/manifest.json" -Encoding utf8
 Copy-Item -LiteralPath "$sourceRoot/ProjectSettings/ProjectVersion.txt", "$sourceRoot/ProjectSettings/ProjectSettings.asset" -Destination "$outputPath/ProjectSettings"
+Copy-Item -LiteralPath "$sourceRoot/ProjectSettings/TagManager.asset" -Destination "$outputPath/ProjectSettings"
 $source = 'Assets/MemberFolder/YJ/YJ_Scripts/YJ_Script_RoulettePhysicsConrtoller.cs'
+if ($SettlementOnly) {
+    $source = 'Assets/MemberFolder/KHS/KHS_Scripts/KHS_Script_PlincoFunction.cs'
+    '-define:PLINKO_SETTLEMENT_TESTS' | Set-Content -LiteralPath "$outputPath/Assets/csc.rsp" -Encoding utf8
+}
 if ($Baseline) {
     $oldSource = & git -C $sourceRoot show "HEAD:$source"
     if ($LASTEXITCODE -ne 0) { throw "Could not read baseline source: $source" }
-    $oldSource | Set-Content -LiteralPath "$outputPath/Assets/Runtime/YJ_Script_RoulettePhysicsConrtoller.cs" -Encoding utf8
+    $oldSource | Set-Content -LiteralPath (Join-Path "$outputPath/Assets/Runtime" (Split-Path $source -Leaf)) -Encoding utf8
 } else { Copy-Item -LiteralPath "$sourceRoot/$source" -Destination "$outputPath/Assets/Runtime" }
 Copy-Item -LiteralPath "$PSScriptRoot/GameEventStubs.cs" -Destination "$outputPath/Assets/Runtime"
-Copy-Item -LiteralPath "$PSScriptRoot/RouletteFlowTests.cs" -Destination "$outputPath/Assets/Tests"
+$testClass = if ($SettlementOnly) { 'PlinkoSettlementTests' } else { 'RouletteFlowTests' }
+Copy-Item -LiteralPath "$PSScriptRoot/$testClass.cs" -Destination "$outputPath/Assets/Tests"
 @{ name = 'BallARetro.RouletteUnderTest' } | ConvertTo-Json | Set-Content -LiteralPath "$outputPath/Assets/Runtime/RouletteUnderTest.asmdef" -Encoding utf8
 @{ name = 'BallARetro.RouletteFlowTests'; references = @('BallARetro.RouletteUnderTest'); optionalUnityReferences = @('TestAssemblies'); autoReferenced = $false } | ConvertTo-Json | Set-Content -LiteralPath "$outputPath/Assets/Tests/RouletteFlowTests.asmdef" -Encoding utf8
-$arguments = @('-batchmode', '-nographics', '-projectPath', "`"$outputPath`"", '-runTests', '-testPlatform', 'PlayMode', '-testFilter', 'RouletteFlowTests', '-testResults', "`"$outputPath/results.xml`"", '-logFile', "`"$outputPath/unity.log`"")
+$arguments = @('-batchmode', '-nographics', '-projectPath', "`"$outputPath`"", '-runTests', '-testPlatform', 'PlayMode', '-testFilter', $testClass, '-testResults', "`"$outputPath/results.xml`"", '-logFile', "`"$outputPath/unity.log`"")
 $process = Start-Process -FilePath $UnityPath -ArgumentList $arguments -WindowStyle Hidden -PassThru
 Write-Output "Roulette test project: $outputPath; Unity process: $($process.Id)"
 $process.WaitForExit()

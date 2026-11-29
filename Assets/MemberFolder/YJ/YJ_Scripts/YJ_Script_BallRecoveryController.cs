@@ -1,8 +1,8 @@
 using UnityEngine;
 using UnityEngine.Rendering;
 
-// User-confirmed recovery for the main table. Captured balls and other boards
-// retain ownership of their portal, rail and bonus sequences.
+// User-confirmed recovery from the main, Plinko and roulette tables. Active
+// portal, rail, scoring and presentation sequences retain ownership of the ball.
 [DisallowMultipleComponent]
 public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
 {
@@ -19,6 +19,9 @@ public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
     private SphereCollider sphere;
     private KHS_Script_PlungerController plunger;
     private KHS_Script_CameraManager cameras;
+    private YJ_Script_RoulettePhysicsController roulette;
+    private KHS_Script_PlincoFunction[] bonusReturns;
+    private KHS_Script_CameraRoulette[] bonusTrackers;
     private PSH_Script_SettingController settings;
     private PSH_Script_BallRescuePanel panel;
     private Transform recoveryOrigin;
@@ -27,6 +30,7 @@ public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
     private float stationaryTime, previousTimeScale;
     private bool previousCursorVisible;
     private CursorLockMode previousCursorLock;
+    private int requestedCameraIndex = -1;
     private readonly Collider[] overlaps = new Collider[64];
 
     public void Initialize(PSH_Script_SettingController menu)
@@ -36,6 +40,9 @@ public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
         ball = FindInScene<YJ_Script_BallController>();
         plunger = FindInScene<KHS_Script_PlungerController>();
         cameras = FindInScene<KHS_Script_CameraManager>();
+        roulette = FindInScene<YJ_Script_RoulettePhysicsController>();
+        bonusReturns = FindAllInScene<KHS_Script_PlincoFunction>();
+        bonusTrackers = FindAllInScene<KHS_Script_CameraRoulette>();
         if (ball != null)
         {
             body = ball.GetComponent<Rigidbody>();
@@ -52,6 +59,10 @@ public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
             if (candidate.gameObject.scene == gameObject.scene) return candidate;
         return null;
     }
+
+    private T[] FindAllInScene<T>() where T : Component => System.Array.FindAll(
+        FindObjectsByType<T>(FindObjectsInactive.Include, FindObjectsSortMode.None),
+        item => item.gameObject.scene == gameObject.scene);
 
     private void OnEnable()
     {
@@ -107,12 +118,34 @@ public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
                 || score == null || !score.IsPlaying || score.IsTutorialRun
                 || plunger == null || plunger.isBallReady || plunger.tutorialForceLock
                 || monitorOpen || roundOpen || !KHS_Script_CameraManager.IsRoundCameraReady
-                || cameras == null || cameras.cameraGos == null || cameras.cameraGos.Length == 0
+                || cameras == null || !cameras.CanEmergencyRecovery
+                || cameras.cameraGos == null || cameras.cameraGos.Length == 0
                 || cameras.cameraGos[0] == null) return false;
-            var main = cameras.cameraGos[0].GetComponent<Camera>();
-            return main != null && main.isActiveAndEnabled
+            // The roulette's normal stop/result/hide sequence lasts twelve
+            // seconds. Plinko switches to main before its delayed ejection, so
+            // protect settlements across every camera, including the main view.
+            if (roulette != null && roulette.IsSequenceInProgress) return false;
+            foreach (var returning in bonusReturns)
+                if (returning != null && returning.IsSettlementInProgress) return false;
+            int index = RecoveryCameraIndex();
+            return index >= 0
                 && (Time.timeScale > 0f || IsConfirmationOpen || (settings != null && settings.PausedRunningGameplay));
         }
+    }
+
+    private int RecoveryCameraIndex()
+    {
+        for (int i = 0; i < cameras.cameraGos.Length; i++)
+        {
+            if (i != 0 && i != 1 && i != 3) continue;
+            var go = cameras.cameraGos[i];
+            var view = go != null ? go.GetComponent<Camera>() : null;
+            if (view == null || !view.isActiveAndEnabled) continue;
+            if (i == 1 && bonusReturns.Length == 0) return -1;
+            if (i == 3 && (roulette == null || !roulette.isActiveAndEnabled)) return -1;
+            return i;
+        }
+        return -1;
     }
 
     private bool CanObserve => CanRequestRecovery && Time.timeScale > 0f
@@ -144,7 +177,13 @@ public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
             return;
         }
         stationaryTime += Time.fixedDeltaTime;
-        if (stationaryTime >= idleSeconds) RequestConfirmation();
+    }
+
+    private void LateUpdate()
+    {
+        // Physics trigger callbacks may claim the ball after FixedUpdate.
+        // Recheck once they have started any normal bonus/portal sequence.
+        if (CanObserve && stationaryTime >= idleSeconds) RequestConfirmation();
     }
 
     public bool RequestConfirmation()
@@ -153,6 +192,7 @@ public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
         previousTimeScale = Time.timeScale;
         previousCursorVisible = Cursor.visible;
         previousCursorLock = Cursor.lockState;
+        requestedCameraIndex = RecoveryCameraIndex();
         IsConfirmationOpen = true;
         ResetTracking();
         if (panel == null) panel = PSH_Script_BallRescuePanel.Create();
@@ -185,16 +225,28 @@ public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
         if (!IsConfirmationOpen) return;
         // Revalidate on click: a retry, round transition, or obstructed drop must
         // never move an old ball or resume a different screen's gameplay.
-        if (!CanRequestRecovery || !TryFindRecoveryPosition(out Vector3 destination))
+        if (!CanRequestRecovery || RecoveryCameraIndex() != requestedCameraIndex
+            || !TryFindRecoveryPosition(out Vector3 destination))
         {
             panel.ShowUnavailable();
             return;
         }
+        bool leavingBonus = requestedCameraIndex == 1 || requestedCameraIndex == 3;
+        if (requestedCameraIndex == 3) roulette.ResetForEmergencyRecovery();
         ball.SetControlMode(YJ_Script_BallController.ControlMode.Pinball);
         ball.ReleaseForFalling(Vector3.down, false);
         body.position = destination;
         body.angularVelocity = Vector3.zero;
         body.WakeUp();
+        // Use the normal return notification for the view, score routing,
+        // camera tracking and bonus blocker. No multiplier or extra award.
+        if (leavingBonus)
+        {
+            // Disabled cameras do not receive the normal return notification.
+            foreach (var tracker in bonusTrackers)
+                if (tracker != null) tracker.StopTrackingForEmergencyRecovery();
+            KHS_Script_PlincoFunction.NotifyEmergencyReturn();
+        }
         suppressed = false;
         CloseConfirmation();
         // No ball-out/reset events: score, ball credits and flipper uses survive.

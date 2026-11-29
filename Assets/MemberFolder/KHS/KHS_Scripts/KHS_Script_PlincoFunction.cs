@@ -23,6 +23,11 @@ public class KHS_Script_PlincoFunction : MonoBehaviour
     private KHS_Script_ScoreManager scoreManager;
     private bool ownsSettlement;
     private Coroutine settlement;
+    public bool IsSettlementInProgress => settlement != null;
+
+    // The recovery controller calls this only after placing the ball safely.
+    // Reuse normal camera, tracking and blocker cleanup without awarding score.
+    public static void NotifyEmergencyReturn() => ReturnPortalEvt?.Invoke();
 
     private void OnEnable()
     {
@@ -41,12 +46,13 @@ public class KHS_Script_PlincoFunction : MonoBehaviour
     }
     private void CancelSettlement()
     {
-        // Demo and tutorial retain their original coroutine behavior.
-        if (!ownsSettlement) return;
         if (settlement != null) StopCoroutine(settlement);
         settlement = null;
-        ownsSettlement = false;
-        if (scoreManager != null) scoreManager.EndBonusSettlement();
+        if (ownsSettlement)
+        {
+            ownsSettlement = false;
+            if (scoreManager != null) scoreManager.EndBonusSettlement();
+        }
     }
 
     // Start is called once before the first execution of Update after the MonoBehaviour is created
@@ -65,10 +71,13 @@ public class KHS_Script_PlincoFunction : MonoBehaviour
     {
         if(other.CompareTag("Ball"))
         {
+            // Demo also needs an explicit lifetime: its score manager does not
+            // claim settlement ownership, but the delayed return still runs.
+            if (!isActiveAndEnabled || settlement != null || portalCon == null
+                || other.attachedRigidbody == null) return;
             if (!BallARetroPlatform.IsDemoBuild && scoreManager != null && !scoreManager.IsTutorialRun)
             {
-                if (!isActiveAndEnabled || portalCon == null || other.attachedRigidbody == null
-                    || !scoreManager.TryBeginBonusSettlement()) return;
+                if (!scoreManager.TryBeginBonusSettlement()) return;
                 ownsSettlement = true;
             }
             settlement = StartCoroutine(ScoreMultipleAndTeleportCoroutine(other));
@@ -95,8 +104,8 @@ public class KHS_Script_PlincoFunction : MonoBehaviour
         {
             ownsSettlement = false;
             scoreManager.EndBonusSettlement();
-            settlement = null;
         }
+        settlement = null;
     }
 
     public bool TryReturnSettledBall(YJ_Script_BallController ball)

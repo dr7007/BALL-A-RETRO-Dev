@@ -45,6 +45,7 @@ public static class BallARetroDemoSceneAudit
         SessionState.SetString(Output, args[i + 1]);
         SessionState.SetBool("BallARetro.DemoAudit.ResultOnly", args.Contains("-auditResultOnly"));
         SessionState.SetBool("BallARetro.DemoAudit.RecoveryOnly", args.Contains("-auditRecoveryOnly"));
+        SessionState.SetBool("BallARetro.DemoAudit.BonusRecoveryOnly", args.Contains("-auditBonusRecoveryOnly"));
         SessionState.SetBool("BallARetro.DemoAudit.NativeEditor", args.Contains("-auditNativeEditor"));
         SessionState.SetString(OriginalSymbols, PlayerSettings.GetScriptingDefineSymbols(NamedBuildTarget.Standalone));
         SessionState.SetString(OriginalProductName, PlayerSettings.productName);
@@ -225,7 +226,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     void Update()
     {
         ObserveRouletteReturnFrame();
-        if (!finished && Time.realtimeSinceStartup - started > 270)
+        if (!finished && Time.realtimeSinceStartup - started > 420)
         { errors.Add("Demo full scene flow timed out."); Finish(); }
     }
     void LateUpdate() => ObserveRouletteReturnFrame();
@@ -278,9 +279,10 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(lobby != null && PSH_Script_SceneLoader.Instance != null, "Real lobby bootstraps the persistent scene loader");
         Capture("demo-lobby", Camera.main);
         bool recoveryOnly = SessionState.GetBool("BallARetro.DemoAudit.RecoveryOnly", false);
-        if (SessionState.GetBool("BallARetro.DemoAudit.ResultOnly", false) || recoveryOnly)
+        bool bonusRecoveryOnly = SessionState.GetBool("BallARetro.DemoAudit.BonusRecoveryOnly", false);
+        if (SessionState.GetBool("BallARetro.DemoAudit.ResultOnly", false) || recoveryOnly || bonusRecoveryOnly)
         {
-            string shortAudit = recoveryOnly ? "recovery" : "result";
+            string shortAudit = bonusRecoveryOnly ? "bonus-recovery" : recoveryOnly ? "recovery" : "result";
             lobby.OnClick_StartGame();
             yield return WaitFor(() => SceneManager.GetActiveScene().name == "Main_Scene_Game", "Actual lobby start action loads game for " + shortAudit + "-only audit");
             yield return null; yield return null;
@@ -290,7 +292,8 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             yield return WaitFor(() => IsChoiceOpen, shortAudit + " audit reaches the actual starter");
             yield return new WaitForSecondsRealtime(2.2f);
             yield return Pick(9, 1);
-            if (recoveryOnly) yield return VerifyEmergencyRecovery();
+            if (bonusRecoveryOnly) yield return VerifyBonusEmergencyRecovery();
+            else if (recoveryOnly) yield return VerifyEmergencyRecovery();
             else yield return CaptureFailureResult();
             yield break;
         }
@@ -468,6 +471,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(retrySignals == 1 && !IsChoiceOpen && BallARetroDemoRun.Current.PicksTaken == 1,
             "A single retry notification starts one banner and starter without reopening either");
         Capture("demo-retry-resumed");
+        yield return VerifyBonusEmergencyRecovery();
         yield return VerifyPlinkoRound();
         yield return VerifyEmergencyRecovery();
         yield return CaptureFailureResult();
@@ -708,6 +712,211 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(ball.GetBallCount() == 2 && !score.HasEnded,
             "Plinko round and return do not consume an extra ball or end the run");
         Capture("demo-plinko-natural-return");
+    }
+
+    IEnumerator VerifyBonusEmergencyRecovery()
+    {
+        Check(score.curScore == 0 && score.RoundRespone() == 1,
+            "Bonus recovery starts with an untouched real run so normal zero-point settlements cannot cross a round");
+        var recovery = YJ_Script_BallRecoveryController.Current;
+        var body = ball.GetComponent<Rigidbody>();
+        foreach (int cameraIndex in new[] { 1, 3 })
+        {
+            string board = cameraIndex == 1 ? "Plinko" : "Roulette";
+            yield return EnterBonusPortal(cameraIndex);
+            yield return ConfineBonusBall(board);
+            Check(recovery.CanRequestRecovery,
+                board + ": a free dynamic ball is eligible before a normal settlement takes ownership");
+            int samples = 0;
+            bool stayedProtected = true, sawMainBeforeTransfer = false;
+            float began = Time.time;
+            Vector3 confinement = body.position;
+            if (cameraIndex == 1)
+            {
+                var slot = Object.FindObjectsByType<KHS_Script_PlincoFunction>(FindObjectsSortMode.None)
+                    .Where(candidate => Read(candidate, "portalCon") != null)
+                    .OrderByDescending(candidate => candidate.ScoreMulti_Response()).First();
+                Check(slot.ScoreMulti_Response() > 1, "Plinko protection uses an authored multiplying slot");
+                slot.SendMessage("OnTriggerEnter", ball.GetComponent<Collider>());
+                Check(slot.IsSettlementInProgress && !recovery.RequestConfirmation(),
+                    "Plinko's actual settlement rejects manual recovery immediately");
+                float deadline = Time.realtimeSinceStartup + 7;
+                while (slot.IsSettlementInProgress && Time.realtimeSinceStartup < deadline)
+                {
+                    samples++;
+                    stayedProtected &= !recovery.CanRequestRecovery && !recovery.IsConfirmationOpen && Time.timeScale == 1;
+                    if (ActiveViewCamera() == cameras.cameraGos[0].GetComponent<Camera>()
+                        && Vector3.Distance(body.position, confinement) < .01f)
+                        sawMainBeforeTransfer = true;
+                    yield return null;
+                }
+                Check(!slot.IsSettlementInProgress && Time.time - began >= 3.9f && samples > 0 && stayedProtected,
+                    "Plinko's full four-second multiply/return sequence remains unpaused and protected across " + samples + " frames");
+                Check(sawMainBeforeTransfer,
+                    "Plinko remains protected during the main-camera window before its ball is actually transferred");
+                Check(ActiveViewCamera() == cameras.cameraGos[0].GetComponent<Camera>() && !body.isKinematic,
+                    "Normal Plinko settlement still returns its dynamic ball and main view");
+                body.isKinematic = true;
+                yield return new WaitForSeconds(2.1f);
+                yield return EnterBonusPortal(cameraIndex);
+                yield return ConfineBonusBall(board);
+            }
+            else
+            {
+                var wheel = Object.FindFirstObjectByType<YJ_Script_RoulettePhysicsController>();
+                wheel.StartStopSequence(ball);
+                wheel.UpdateCurrentSlot(0);
+                Check(wheel.IsSequenceInProgress && !recovery.RequestConfirmation(),
+                    "Roulette's actual stop sequence rejects manual recovery immediately");
+                float deadline = Time.realtimeSinceStartup + 16;
+                while (wheel.IsSequenceInProgress && Time.realtimeSinceStartup < deadline)
+                {
+                    samples++;
+                    stayedProtected &= !recovery.CanRequestRecovery && !recovery.IsConfirmationOpen && Time.timeScale == 1;
+                    yield return null;
+                }
+                Check(!wheel.IsSequenceInProgress && Time.time - began >= 11.9f && samples > 0 && stayedProtected,
+                    "Roulette's twelve-second slowdown/result/hidden-plate sequence exceeds the stuck timeout without interruption across " + samples + " frames");
+                Check(wheel.GetComponent<MeshRenderer>().enabled && wheel.GetComponent<MeshCollider>().enabled,
+                    "Normal roulette restores its plate before recovery monitoring resumes");
+            }
+            Check(score.curScore == 0 && ball.GetBallCount() == 2,
+                board + ": normal zero-point settlement preserves the run before confinement testing");
+            yield return RecoverConfinedBonus(cameraIndex, true);
+            // Re-enter through the real portal after the recovery and its stale-
+            // callback window. The same run and same ball must remain reusable.
+            yield return EnterBonusPortal(cameraIndex);
+            yield return ConfineBonusBall(board);
+            Check(recovery.CanRequestRecovery, board + ": the same bonus portal supports a fresh visit after rescue");
+            yield return RecoverConfinedBonus(cameraIndex, false);
+        }
+    }
+
+    IEnumerator ConfineBonusBall(string board)
+    {
+        var body = ball.GetComponent<Rigidbody>();
+        var ownCollider = ball.GetComponent<SphereCollider>();
+        Vector3 entry = body.position, position = entry;
+        bool found = false;
+        // Confinement is simulated in clear space above this actual bonus entry,
+        // away from scoring sensors. Normal callbacks are exercised separately.
+        for (int height = 2; height <= 8 && !found; height++)
+        {
+            position = entry + Vector3.up * height;
+            found = Physics.OverlapSphere(position, .3f, Physics.AllLayers, QueryTriggerInteraction.Collide)
+                .All(hit => hit.attachedRigidbody == body || (hit.isTrigger && hit.GetComponent<Volume>() != null));
+        }
+        Check(found && ownCollider != null && ownCollider.enabled, board + ": found an unobstructed bonus-space confinement fixture");
+        ball.SetControlMode(YJ_Script_BallController.ControlMode.Pinball);
+        body.isKinematic = false;
+        body.linearVelocity = body.angularVelocity = Vector3.zero;
+        ball.transform.position = position;
+        body.position = position;
+        body.constraints = RigidbodyConstraints.FreezeAll;
+        Physics.SyncTransforms();
+        var plunger = Object.FindFirstObjectByType<KHS_Script_PlungerController>();
+        if (plunger.isBallReady) plunger.SendMessage("OnTriggerExit", ownCollider);
+        yield return new WaitForFixedUpdate();
+        Check(Vector3.Distance(body.position, position) < .001f && !body.isKinematic,
+            board + ": actual dynamic confinement is stable after a physics step");
+    }
+
+    IEnumerator RecoverConfinedBonus(int cameraIndex, bool automatic)
+    {
+        string board = cameraIndex == 1 ? "Plinko" : "Roulette";
+        string capture = "demo-" + board.ToLowerInvariant() + "-rescue";
+        var recovery = YJ_Script_BallRecoveryController.Current;
+        var settings = Object.FindFirstObjectByType<PSH_Script_SettingController>();
+        var flippers = Object.FindFirstObjectByType<KHS_Script_FliperController>();
+        var body = ball.GetComponent<Rigidbody>();
+        Vector3 trappedPosition = body.position;
+        int beforeScore = score.curScore, beforeCredits = ball.GetBallCount(), beforeFlips = flippers.fliper_Count;
+        int returnEvents = 0;
+        Action returned = () => returnEvents++;
+        KHS_Script_PlincoFunction.ReturnPortalEvt += returned;
+        try
+        {
+            if (automatic)
+            {
+                float began = Time.time;
+                int samples = 0;
+                while (Time.time - began < 9.4f && !recovery.IsConfirmationOpen)
+                { samples++; yield return null; }
+                Check(samples > 0 && !recovery.IsConfirmationOpen,
+                    board + ": a fresh stuck countdown remains closed for 9.4 seconds after normal presentation ends");
+                yield return WaitFor(() => recovery.IsConfirmationOpen,
+                    board + ": ten seconds of real confinement opens automatic recovery", 4);
+                Check(Time.timeScale == 0 && Cursor.visible && Cursor.lockState == CursorLockMode.None
+                    && ActiveViewCamera() == cameras.cameraGos[cameraIndex].GetComponent<Camera>(),
+                    board + ": automatic confirmation pauses the same bonus view and exposes the pointer");
+                yield return CaptureRecoveryNative(capture + "-confirmation");
+                Capture(capture + "-confirmation");
+                var automaticPanel = Object.FindFirstObjectByType<PSH_Script_BallRescuePanel>();
+                automaticPanel.GetComponentsInChildren<Button>().Single(button => button.name == "Cancel").onClick.Invoke();
+                Check(!recovery.IsConfirmationOpen && Time.timeScale == 1 && !Cursor.visible
+                    && ActiveViewCamera() == cameras.cameraGos[cameraIndex].GetComponent<Camera>()
+                    && Vector3.Distance(body.position, trappedPosition) < .001f && returnEvents == 0,
+                    board + ": cancelling automatic recovery preserves its ball, camera and bonus ownership");
+            }
+            settings.ToggleMenu();
+            var emergency = settings.panelSetting.GetComponentsInChildren<Button>(true)
+                .Single(button => button.name == "Button_EmergencyRescue");
+            Check(PSH_Script_SettingController.IsMenuOpen && emergency.interactable,
+                board + ": the actual ESC menu enables emergency recovery for its free ball");
+            emergency.onClick.Invoke();
+            Check(recovery.IsConfirmationOpen, board + ": the actual emergency button opens the confirmation");
+            var panel = Object.FindFirstObjectByType<PSH_Script_BallRescuePanel>();
+            var cancel = panel.GetComponentsInChildren<Button>().Single(button => button.name == "Cancel");
+            var confirm = panel.GetComponentsInChildren<Button>().Single(button => button.name == "Confirm");
+            cancel.onClick.Invoke();
+            Check(!recovery.IsConfirmationOpen && PSH_Script_SettingController.IsMenuOpen
+                && Time.timeScale == 0 && Cursor.visible && returnEvents == 0
+                && Vector3.Distance(body.position, trappedPosition) < .001f,
+                board + ": cancelling manual recovery keeps the original ESC menu paused and leaves its ball untouched");
+            emergency.onClick.Invoke();
+            confirm.onClick.Invoke();
+            Check(!recovery.IsConfirmationOpen && !PSH_Script_SettingController.IsMenuOpen
+                && Time.timeScale == 1 && !Cursor.visible && returnEvents == 1
+                && ActiveViewCamera() == cameras.cameraGos[0].GetComponent<Camera>(),
+                board + ": confirmed recovery publishes one return and resumes the main view immediately");
+            Check(ball.gameObject.activeInHierarchy && !body.isKinematic
+                && ball.transform.parent == (Transform)Read(ball, "originParent")
+                && (body.constraints & RigidbodyConstraints.FreezePositionY) == 0
+                && Vector3.Distance(body.position, new Vector3(0, 1.1f, 4.5f)) < .001f && body.linearVelocity.y < 0,
+                board + ": the original ball starts a real fall at the safe main-table point");
+            yield return WaitFor(() => (body.constraints & RigidbodyConstraints.FreezePositionY) != 0
+                && Mathf.Abs(body.position.y - .25f) < .01f,
+                board + ": recovered ball physically lands and restores its pinball plane", 4);
+            Check(!body.isKinematic && ball.CanAutoRescue, board + ": landing restores live pinball physics");
+            body.isKinematic = true;
+            Check(score.curScore == beforeScore && ball.GetBallCount() == beforeCredits && flippers.fliper_Count == beforeFlips,
+                board + ": recovery and landing preserve score, credits and flipper uses");
+            var trackers = Object.FindObjectsByType<KHS_Script_CameraRoulette>(FindObjectsInactive.Include, FindObjectsSortMode.None);
+            Check(trackers.All(tracker => !(bool)Read(tracker, "followInRoulette")),
+                board + ": emergency return clears active and inactive bonus camera tracking");
+            if (automatic)
+            {
+                Vector3 landedPosition = body.position;
+                float until = Time.time + 20;
+                bool clean = true;
+                int samples = 0;
+                while (Time.time < until)
+                {
+                    samples++;
+                    clean &= returnEvents == 1 && score.curScore == beforeScore && ball.GetBallCount() == beforeCredits
+                        && flippers.fliper_Count == beforeFlips && Vector3.Distance(body.position, landedPosition) < .001f
+                        && ActiveViewCamera() == cameras.cameraGos[0].GetComponent<Camera>() && !recovery.IsConfirmationOpen;
+                    yield return null;
+                }
+                Check(clean && samples > 0,
+                    board + ": no stale score, teleport, return event or camera change occurs for twenty seconds across " + samples + " frames");
+                yield return CaptureRecoveryNative(capture + "-after-drop");
+                Capture(capture + "-after-drop");
+            }
+            Check(Object.FindObjectsByType<YJ_Script_BallController>(FindObjectsInactive.Include, FindObjectsSortMode.None).Length == 1,
+                board + ": emergency return never creates a duplicate ball");
+        }
+        finally { KHS_Script_PlincoFunction.ReturnPortalEvt -= returned; }
     }
 
     IEnumerator VerifyEmergencyRecovery()

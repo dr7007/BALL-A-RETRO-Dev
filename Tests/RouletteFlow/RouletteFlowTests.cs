@@ -55,6 +55,48 @@ public class RouletteFlowTests
     }
 
     [UnityTest]
+    public IEnumerator RecoveryProtectionSpansDecelerationResultAndHiddenPlateWindow()
+    {
+        Assert.That(roulette.IsSequenceInProgress, Is.False);
+        roulette.stopDuration = .15f;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(7);
+        Assert.That(roulette.IsSequenceInProgress, Is.True);
+        yield return WaitFor(() => score.Calls == 1, 1);
+        Assert.That(roulette.IsSequenceInProgress, Is.True, "The scored result is still a normal presentation.");
+        AssertPlate(true);
+        yield return WaitFor(() => !plate.enabled, 2.5f);
+        Assert.That(roulette.IsSequenceInProgress, Is.True, "The five-second drop window must remain protected.");
+        Time.timeScale = 10;
+        yield return WaitFor(() => !roulette.IsSequenceInProgress, 1.5f);
+        AssertPlate(true);
+        Assert.That(score.Calls, Is.EqualTo(1));
+    }
+
+    [UnityTest]
+    public IEnumerator EmergencyCleanupCancelsOldOwnershipWithoutMovingOrAwardingBall()
+    {
+        roulette.stopDuration = .2f;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(36);
+        Vector3 position = ball.transform.position;
+        roulette.ResetForEmergencyRecovery();
+        Assert.That(roulette.IsSequenceInProgress, Is.False);
+        Assert.That(ball.Releases, Is.Zero);
+        Assert.That(ball.transform.position, Is.EqualTo(position));
+        AssertPlate(true);
+        yield return new WaitForSeconds(.3f);
+        Assert.That(score.Calls, Is.Zero, "Cleanup must cancel a stale result, not award it.");
+        Assert.That(TryCompleteRoundReturn(), Is.False);
+        roulette.stopDuration = .03f;
+        roulette.StartStopSequence(ball);
+        roulette.UpdateCurrentSlot(7);
+        yield return WaitFor(() => score.Calls == 1, 1);
+        Assert.That(score.Total, Is.EqualTo(700));
+        roulette.ResetForEmergencyRecovery();
+    }
+
+    [UnityTest]
     public IEnumerator ScoringPauseKeepsPlateUntilChoiceFlowResumes()
     {
         // AddScore invokes round-clear synchronously in the actual game. Keep

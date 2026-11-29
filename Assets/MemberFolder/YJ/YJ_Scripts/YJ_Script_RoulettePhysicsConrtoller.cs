@@ -32,6 +32,8 @@ public class YJ_Script_RoulettePhysicsController : MonoBehaviour
 
     private YJ_Script_BallController capturedBall;
     private bool isSlowingDown = false;
+    // Includes the result display and hidden-plate drop, not only deceleration.
+    public bool IsSequenceInProgress => isSlowingDown;
     private int lastKnownSlotNumber = -1;
     //public static event Action<int> OnRouletteResult; // 점수 계산기에 보낼 이벤트
     private KHS_Script_ScoreManager scoreManager;
@@ -76,6 +78,9 @@ public class YJ_Script_RoulettePhysicsController : MonoBehaviour
     }
 
     public void ResetRoulette() => ResetSequence(true);
+
+    // Recovery owns the final placement; never release or score the ball here.
+    public void ResetForEmergencyRecovery() => ResetSequence(false);
 
     private void ResetSequence(bool releaseBall)
     {

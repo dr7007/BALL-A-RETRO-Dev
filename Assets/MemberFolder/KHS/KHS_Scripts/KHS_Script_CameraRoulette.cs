@@ -47,4 +47,8 @@ public class KHS_Script_CameraRoulette : MonoBehaviour
     {
         followInRoulette = false;
     }
+
+    // Inactive bonus cameras are unsubscribed from ReturnPortalEvt. Emergency
+    // recovery ends their visit too, without changing normal round-pause state.
+    public void StopTrackingForEmergencyRecovery() => BallTrackingOff();
 }

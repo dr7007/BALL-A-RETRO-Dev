@@ -63,6 +63,12 @@ public class KHS_Script_CameraManager : MonoBehaviour
     private bool firstRoundQueued;
     private bool firstRoundBannerActive;
 
+    // A stable board view can hand the ball back; monitor/round camera moves
+    // retain ownership even when a managed gameplay camera is still enabled.
+    public bool CanEmergencyRecovery => !gameEnded && !monitorActive && !monitorReturning
+        && !isRoundFlow && !isRoundCameraReturning && !firstRoundBannerActive
+        && moveCoroutine == null && IsRoundCameraReady;
+
 
     // =========================================================
     // Unity
