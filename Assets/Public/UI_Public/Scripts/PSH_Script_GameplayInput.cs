@@ -1,11 +1,20 @@
 using System;
 using UnityEngine;
 
-// Closing a gameplay overlay changes the state below any still-open system menu.
+// Opening or closing an overlay changes the state below any open system menu.
 // The menu observes this transition instead of restoring its stale opening snapshot.
 public static class PSH_Script_GameplayInput
 {
     public static event Action Resumed;
+    public static event Action PausedForUI;
+
+    public static void PauseForUI()
+    {
+        Time.timeScale = 0f;
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
+        PausedForUI?.Invoke();
+    }
 
     public static void Resume()
     {

@@ -19,6 +19,7 @@ public class DialogueInputTests
 {
     private static readonly string[] RaycastDialogueIds = { "Intro", "Tutorial", "Ending1", "Ending2" };
     private static readonly bool[] WarningLayouts = { true, false };
+    private static readonly string[] PausedDialogueIds = { "Intro", "Tutorial" };
     private class TestDatabase : LocalizedStringDatabase
     {
         public StringTable Table;
@@ -233,6 +234,62 @@ public class DialogueInputTests
         Click(introPanel);
         Assert.That(introText.text, Is.EqualTo("First line."));
         dialogue.SkipDialogue();
+        Assert.That(Time.timeScale, Is.EqualTo(0.75f));
+    }
+
+    [UnityTest]
+    public IEnumerator DialogueStartingBehindSettingsRetainsItsCursorAndOriginalTime(
+        [ValueSource(nameof(PausedDialogueIds))] string id)
+    {
+        var menu = MakeSettingsMenu();
+        yield return null;
+        Time.timeScale = 0.75f;
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
+        menu.ToggleMenu();
+        yield return null;
+        // Intro camera/localization can finish while the ESC menu is paused.
+        dialogue.Play(id);
+        yield return null;
+        menu.ToggleMenu();
+        for (int frame = 0; frame < 3; frame++)
+        {
+            AssertClickableCursor();
+            Assert.That(Time.timeScale, Is.Zero, "The newly opened dialogue still owns the pause.");
+            Assert.That(introText.text, Is.EqualTo("F"), "ESC must not advance the dialogue.");
+            yield return null;
+        }
+        var skip = MakeButton(introPanel.transform);
+        skip.onClick.AddListener(dialogue.SkipDialogue);
+        Click(skip.gameObject);
+        Assert.That(completed, Is.EqualTo(1));
+        Assert.That(finishedId, Is.EqualTo(id));
+        Assert.That(Time.timeScale, Is.EqualTo(0.75f), "Do not capture the ESC menu's zero as dialogue's resume speed.");
+        Assert.That(Cursor.visible, Is.False);
+    }
+
+    [UnityTest]
+    public IEnumerator RepeatedSettingsTogglesDuringDialogueKeepSkipClickable(
+        [ValueSource(nameof(PausedDialogueIds))] string id)
+    {
+        var menu = MakeSettingsMenu();
+        yield return null;
+        dialogue.Play(id);
+        for (int pass = 0; pass < 3; pass++)
+        {
+            menu.ToggleMenu();
+            yield return null;
+            if (pass == 1) menu.CloseMenu();
+            else menu.ToggleMenu();
+            yield return null;
+            AssertClickableCursor();
+            Assert.That(Time.timeScale, Is.Zero);
+            Assert.That(introText.text, Is.EqualTo("F"));
+        }
+        var skip = MakeButton(introPanel.transform);
+        skip.onClick.AddListener(dialogue.SkipDialogue);
+        Click(skip.gameObject);
+        Assert.That(completed, Is.EqualTo(1));
         Assert.That(Time.timeScale, Is.EqualTo(0.75f));
     }
 

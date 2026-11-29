@@ -10,6 +10,7 @@ using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -141,6 +142,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     bool observeRouletteReturn;
     int rouletteReturnFrameSamples, rouletteRevisitFrames, rouletteEarlyResumeFrames;
     readonly RunTimingEvidence runTiming = new();
+    readonly List<IntroMenuFrame> introMenuFrames = new();
     CJS_Script_ChoiceUIController choices;
     KHS_Script_CameraManager cameras;
     YJ_Script_BallController ball;
@@ -184,6 +186,14 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         public double firstRunSeconds, retrySecondsAtBind, retrySceneLoadedAt;
         public double finalRunSeconds, sceneElapsedAtFinish, globalSecondsAtFinish, globalSecondsAfterEnding;
         public string displayedMinutes, displayedSeconds;
+    }
+    [Serializable] sealed class IntroMenuEvidence { public IntroMenuFrame[] frames; }
+    [Serializable] sealed class IntroMenuFrame
+    {
+        public string stage, cutscene, cursorLock;
+        public int frame, dialogueLine;
+        public float timeScale;
+        public bool menuOpen, cursorVisible, dialoguePanelActive;
     }
     void Awake()
     {
@@ -284,7 +294,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         {
             string shortAudit = bonusRecoveryOnly ? "bonus-recovery" : recoveryOnly ? "recovery" : "result";
             lobby.OnClick_StartGame();
-            yield return WaitFor(() => SceneManager.GetActiveScene().name == "Main_Scene_Game", "Actual lobby start action loads game for " + shortAudit + "-only audit");
+            yield return WaitFor(() => SceneManager.GetActiveScene().name == "Main_Scene_Game", "Actual lobby start action loads game for " + shortAudit + "-only audit", 120);
             yield return null; yield return null;
             BindGame();
             yield return WaitFor(() => (string)Read(PSH_Script_DialogueUI.Instance, "currentCutsceneId") == "Intro", shortAudit + " audit reaches normal intro");
@@ -298,7 +308,9 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             yield break;
         }
         lobby.OnClick_Tutorial();
-        yield return WaitFor(() => SceneManager.GetActiveScene().name == "Main_Scene_Tutorial", "Actual lobby tutorial action loads tutorial");
+        // A fresh release snapshot may deserialize this scene for over 20s in
+        // the editor; keep load latency separate from gameplay-flow deadlines.
+        yield return WaitFor(() => SceneManager.GetActiveScene().name == "Main_Scene_Tutorial", "Actual lobby tutorial action loads tutorial", 120);
         yield return new WaitForSecondsRealtime(2);
         var tutorial = Object.FindFirstObjectByType<CJS_TutorialDirector>();
         Check(tutorial != null && tutorial.scoreManager.IsTutorialRun && !BallARetroDemoRun.Current.IsEnabled,
@@ -309,13 +321,12 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             .Where(t => t.name == "QuickChoiceTabHint").All(t => !t.gameObject.activeSelf),
             "Tutorial practice has no history hint overlapping its control instructions");
         tutorial.GoGame();
-        yield return WaitFor(() => SceneManager.GetActiveScene().name == "Main_Scene_Game", "Tutorial-to-game action loads the real game");
+        yield return WaitFor(() => SceneManager.GetActiveScene().name == "Main_Scene_Game", "Tutorial-to-game action loads the real game", 120);
         yield return null;
         yield return null;
         BindGame();
         Check(ball.GetBallCount() == 2 && BallARetroDemoRun.BlocksLaunch, "New demo run has two balls and starter launch gate");
-        yield return WaitFor(() => (string)Read(PSH_Script_DialogueUI.Instance, "currentCutsceneId") == "Intro", "Normal first-run intro reaches dialogue");
-        PSH_Script_DialogueUI.Instance.SkipDialogue();
+        yield return VerifyIntroMenuCursor();
         yield return VerifyRoundBanner(1);
         yield return WaitFor(() => IsChoiceOpen, "Intro camera return and first round banner open starter");
         yield return new WaitForSecondsRealtime(2.2f);
@@ -533,6 +544,134 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         }, true));
         Capture("demo-failure-result");
     }
+    IEnumerator VerifyIntroMenuCursor()
+    {
+        var dialogue = PSH_Script_DialogueUI.Instance;
+        var settings = Object.FindFirstObjectByType<PSH_Script_SettingController>();
+        Check(dialogue != null && settings != null, "First intro has its real dialogue and settings controllers");
+        RecordIntroMenuFrame("before-startup-menu", dialogue);
+        // Exercise the authored unscaled eye/camera sequence, without calling
+        // Play or setting cursor/private dialogue state in the test fixture.
+        Check(Read(dialogue, "currentCutsceneId") == null && !Cursor.visible,
+            "Startup settings opens before dialogue while the gameplay cursor is still hidden");
+        settings.ToggleMenu(); // Same entry point used by Update's Escape key.
+        RecordIntroMenuFrame("startup-menu-open", dialogue);
+        Check(PSH_Script_SettingController.IsMenuOpen && Cursor.visible
+            && Cursor.lockState == CursorLockMode.None && Time.timeScale == 0f,
+            "Startup Escape opens a usable paused settings menu");
+        yield return WaitFor(() => IntroIsActive(dialogue),
+            "Normal first-run intro starts through its unscaled sequence behind settings");
+        RecordIntroMenuFrame("intro-started-behind-menu", dialogue);
+        Check(PSH_Script_SettingController.IsMenuOpen && Time.timeScale == 0f,
+            "Dialogue starts without dismissing settings or resuming physics");
+        settings.ToggleMenu();
+        CheckIntroCursor(dialogue, "startup-escape-close-same-frame");
+        yield return null;
+        CheckIntroCursor(dialogue, "startup-escape-close-next-frame");
+
+        // Progress using the actual panel's pointer handler so subsequent menu
+        // cycles occur during a later dialogue line, not a synthetic Play call.
+        var panel = (GameObject)Read(dialogue, "currentActivePanel");
+        var eventSystem = EventSystem.current;
+        Check(panel != null && eventSystem != null,
+            "Intro has its authored panel and active EventSystem for pointer interaction");
+        var pointer = new PointerEventData(eventSystem) { button = PointerEventData.InputButton.Left };
+        int initialLine = (int)Read(dialogue, "idx");
+        if ((bool)Read(dialogue, "isTyping"))
+        {
+            Check(ExecuteEvents.Execute(panel, pointer, ExecuteEvents.pointerClickHandler),
+                "Actual dialogue panel handler accepts the click that completes typing");
+            Check((int)Read(dialogue, "idx") == initialLine,
+                "Completing dialogue typing does not skip the current line");
+            yield return null;
+        }
+        Check(ExecuteEvents.Execute(panel, pointer, ExecuteEvents.pointerClickHandler),
+            "Actual dialogue panel handler accepts the next-line click");
+        Check(IntroIsActive(dialogue) && (int)Read(dialogue, "idx") == initialLine + 1,
+            "Intro advances exactly one line before repeated menu interactions");
+        yield return null;
+        for (int cycle = 1; cycle <= 3; cycle++)
+        {
+            settings.ToggleMenu();
+            yield return null;
+            Check(PSH_Script_SettingController.IsMenuOpen && Cursor.visible
+                && Cursor.lockState == CursorLockMode.None && Time.timeScale == 0f,
+                "Mid-intro Escape menu remains usable in cycle " + cycle);
+            settings.ToggleMenu();
+            CheckIntroCursor(dialogue, "mid-intro-escape-" + cycle + "-same-frame");
+            yield return null;
+            CheckIntroCursor(dialogue, "mid-intro-escape-" + cycle + "-next-frame");
+        }
+
+        settings.ToggleMenu();
+        yield return null;
+        var close = settings.panelSetting.GetComponentsInChildren<Button>(true)
+            .SingleOrDefault(button => HasSerializedCallback(button, settings, "CloseMenu"));
+        Check(close != null, "Authored settings close button is serialized to this controller's CloseMenu");
+        RaycastClick(close, "Mid-intro settings close button");
+        CheckIntroCursor(dialogue, "mid-intro-close-button-same-frame");
+        yield return null;
+        CheckIntroCursor(dialogue, "mid-intro-close-button-next-frame");
+        Check((int)Read(dialogue, "idx") == initialLine + 1,
+            "Settings close clicks never leak through to advance the dialogue");
+        var skip = Object.FindObjectsByType<Button>(FindObjectsSortMode.None)
+            .SingleOrDefault(button => HasSerializedCallback(button, dialogue, "SkipDialogue"));
+        Check(skip != null, "Visible intro skip button is serialized to the actual dialogue controller");
+        RaycastClick(skip, "Intro skip button after settings closes");
+        RecordIntroMenuFrame("after-authored-skip-button", dialogue);
+        Check(Read(dialogue, "currentCutsceneId") == null && !PSH_Script_SettingController.IsMenuOpen,
+            "Authored skip button completes intro after all settings interactions");
+        // Do not yield here: the caller observes the actual round-one banner
+        // immediately, retaining the original startup and choice assertions.
+    }
+    static bool IntroIsActive(PSH_Script_DialogueUI dialogue)
+        => (string)Read(dialogue, "currentCutsceneId") == "Intro"
+            && Read(dialogue, "currentActivePanel") is GameObject panel && panel.activeInHierarchy
+            && (int)Read(dialogue, "idx") >= 0;
+    void RecordIntroMenuFrame(string stage, PSH_Script_DialogueUI dialogue)
+    {
+        introMenuFrames.Add(new IntroMenuFrame {
+            stage = stage, frame = Time.frameCount, cutscene = (string)Read(dialogue, "currentCutsceneId"),
+            dialogueLine = (int)Read(dialogue, "idx"), timeScale = Time.timeScale,
+            menuOpen = PSH_Script_SettingController.IsMenuOpen, cursorVisible = Cursor.visible,
+            cursorLock = Cursor.lockState.ToString(),
+            dialoguePanelActive = Read(dialogue, "currentActivePanel") is GameObject panel && panel.activeInHierarchy
+        });
+        // Persist before each assertion, including a failing baseline frame.
+        File.WriteAllText(Path.Combine(output, "intro-settings-cursor-frames.json"),
+            JsonUtility.ToJson(new IntroMenuEvidence { frames = introMenuFrames.ToArray() }, true));
+    }
+    void CheckIntroCursor(PSH_Script_DialogueUI dialogue, string stage)
+    {
+        RecordIntroMenuFrame(stage, dialogue);
+        Check(IntroIsActive(dialogue) && !PSH_Script_SettingController.IsMenuOpen
+            && Cursor.visible && Cursor.lockState == CursorLockMode.None && Time.timeScale == 0f,
+            stage + ": active intro retains visible unlocked pointer and paused physics after settings closes"
+                + " (visible=" + Cursor.visible + ", lock=" + Cursor.lockState + ", timeScale=" + Time.timeScale + ")");
+    }
+    static bool HasSerializedCallback(Button button, Object target, string method)
+        => Enumerable.Range(0, button.onClick.GetPersistentEventCount()).Any(index =>
+            button.onClick.GetPersistentTarget(index) == target && button.onClick.GetPersistentMethodName(index) == method);
+    void RaycastClick(Button button, string label)
+    {
+        Check(button.isActiveAndEnabled && button.IsInteractable(), label + " is active and interactable");
+        Canvas.ForceUpdateCanvases();
+        var eventSystem = EventSystem.current;
+        var raycaster = button.GetComponentInParent<GraphicRaycaster>();
+        Check(eventSystem != null && raycaster != null, label + " has its actual EventSystem and GraphicRaycaster");
+        var rect = (RectTransform)button.transform;
+        var pointer = new PointerEventData(eventSystem) {
+            position = RectTransformUtility.WorldToScreenPoint(raycaster.eventCamera, rect.TransformPoint(rect.rect.center)),
+            button = PointerEventData.InputButton.Left
+        };
+        var hits = new List<RaycastResult>();
+        eventSystem.RaycastAll(pointer, hits);
+        Check(hits.Count > 0, label + " receives a real screen-space UI raycast at " + pointer.position);
+        Check(ExecuteEvents.GetEventHandler<IPointerClickHandler>(hits[0].gameObject) == button.gameObject,
+            label + " is the top clickable hit (actual=" + hits[0].gameObject.name + ")");
+        ExecuteEvents.ExecuteHierarchy(hits[0].gameObject, pointer, ExecuteEvents.pointerClickHandler);
+    }
+
     void BindGame()
     {
         score = Object.FindFirstObjectByType<KHS_Script_ScoreManager>();

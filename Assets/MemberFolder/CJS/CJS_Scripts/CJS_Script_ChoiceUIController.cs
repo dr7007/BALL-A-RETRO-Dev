@@ -149,9 +149,7 @@ public class CJS_Script_ChoiceUIController : MonoBehaviour
         if (demo != null && demo.IsEnabled && gameUICanvasGo) gameUICanvasGo.SetActive(false);
 
         if (panelRoot != null) panelRoot.SetActive(true);
-        Time.timeScale = 0f;
-        Cursor.lockState = CursorLockMode.None;
-        Cursor.visible = true;
+        PSH_Script_GameplayInput.PauseForUI();
 
         if (demo != null && demo.IsEnabled) pickCount = 1;
         SetChoiceButtonsVisible(true);

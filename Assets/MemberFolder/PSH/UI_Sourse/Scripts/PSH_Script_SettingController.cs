@@ -8,6 +8,7 @@ public class PSH_Script_SettingController : MonoBehaviour
     private static PSH_Script_SettingController openMenu;
     private static int lastMenuToggleFrame = -1;
     public static bool IsMenuOpen => openMenu != null && openMenu.isActiveAndEnabled && openMenu.isSettingOpen;
+    public static float TimeScaleWithoutMenu => IsMenuOpen ? openMenu.timeScaleBeforeMenu : Time.timeScale;
     public static bool BlocksDialogueKeyboardInput => IsMenuOpen || lastMenuToggleFrame == Time.frameCount;
     public bool PausedRunningGameplay => isSettingOpen && !isGameEnded && timeScaleBeforeMenu > 0f;
 
@@ -45,6 +46,7 @@ public class PSH_Script_SettingController : MonoBehaviour
         KHS_Script_ScoreManager.OnGameClear += SetGameEndedTrue;
         KHS_Script_ScoreManager.OnGameOver += SetGameEndedTrue;
         PSH_Script_GameplayInput.Resumed += OnGameplayResumed;
+        PSH_Script_GameplayInput.PausedForUI += OnGameplayPausedForUI;
     }
 
     private void OnDisable()
@@ -53,6 +55,7 @@ public class PSH_Script_SettingController : MonoBehaviour
         KHS_Script_ScoreManager.OnGameClear -= SetGameEndedTrue;
         KHS_Script_ScoreManager.OnGameOver -= SetGameEndedTrue;
         PSH_Script_GameplayInput.Resumed -= OnGameplayResumed;
+        PSH_Script_GameplayInput.PausedForUI -= OnGameplayPausedForUI;
     }
     void Start()
     {
@@ -89,6 +92,16 @@ public class PSH_Script_SettingController : MonoBehaviour
             cursorVisibleBeforeMenu = true;
             cursorLockBeforeMenu = CursorLockMode.None;
         }
+    }
+
+    private void OnGameplayPausedForUI()
+    {
+        if (!isSettingOpen) return;
+        // Unscaled intro/round transitions can open dialogue or choices behind
+        // settings. Closing settings must return to that new UI input state.
+        timeScaleBeforeMenu = 0f;
+        cursorVisibleBeforeMenu = true;
+        cursorLockBeforeMenu = CursorLockMode.None;
     }
 
     private void OnGameplayResumed()

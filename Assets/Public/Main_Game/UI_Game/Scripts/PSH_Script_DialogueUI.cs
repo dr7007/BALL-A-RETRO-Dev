@@ -132,25 +132,21 @@ namespace PSH
 
             if (cutsceneId == "Intro")
             {
-                Cursor.visible = true;
-                Cursor.lockState = CursorLockMode.None;
                 currentActivePanel = introPanelRoot;
                 currentActiveText = introText;
                 currentActiveImage = introImage;
                 currentSprites = introSprites;
-                originalTimeScale = Time.timeScale;
-                Time.timeScale = 0f;
+                originalTimeScale = PSH_Script_SettingController.TimeScaleWithoutMenu;
+                PSH_Script_GameplayInput.PauseForUI();
             }
             else if (cutsceneId == "Tutorial") // 🔴 추가된 튜토리얼 분기
             {
-                Cursor.visible = true;
-                Cursor.lockState = CursorLockMode.None;
                 currentActivePanel = introPanelRoot; // 인트로와 같은 UI를 쓴다고 가정
                 currentActiveText = introText;
                 currentActiveImage = introImage;
                 currentSprites = tutorialSprites;
-                originalTimeScale = Time.timeScale;
-                Time.timeScale = 0f; // 대사 중 시간 멈춤
+                originalTimeScale = PSH_Script_SettingController.TimeScaleWithoutMenu;
+                PSH_Script_GameplayInput.PauseForUI();
             }
             else if (cutsceneId == "Ending1")
             {

@@ -163,6 +163,21 @@ public class SettingsInteractionTests
             Object.DestroyImmediate(root);root=null;
         }
     }
+    [UnityTest] public IEnumerator ChoiceOpeningBehindSettingsReplacesTheHiddenCursorSnapshot()
+    {
+        var controller=Create(false);yield return null;
+        Time.timeScale=0;Cursor.lockState=CursorLockMode.Locked;Cursor.visible=false;
+        controller.ToggleMenu();yield return null;
+        // The real choice controller publishes this after an unscaled banner.
+        PSH_Script_GameplayInput.PauseForUI();
+        Click(CloseButton(controller));yield return null;
+        Assert.That(Time.timeScale,Is.Zero);
+        Assert.That(Cursor.visible,Is.True);
+        Assert.That(Cursor.lockState,Is.EqualTo(CursorLockMode.None));
+        PSH_Script_GameplayInput.Resume();
+        Assert.That(Time.timeScale,Is.EqualTo(1));
+        Assert.That(Cursor.visible,Is.False);
+    }
     [UnityTest] public IEnumerator ClosingAChoiceBehindSettingsKeepsTheMenuUsableThenResumesGameplay()
     {
         var controller=Create(false);yield return null;
