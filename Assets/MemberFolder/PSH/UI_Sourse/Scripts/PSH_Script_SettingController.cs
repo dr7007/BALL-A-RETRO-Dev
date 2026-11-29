@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.UI;
 
 public class PSH_Script_SettingController : MonoBehaviour
 {
@@ -8,6 +9,7 @@ public class PSH_Script_SettingController : MonoBehaviour
     private static int lastMenuToggleFrame = -1;
     public static bool IsMenuOpen => openMenu != null && openMenu.isActiveAndEnabled && openMenu.isSettingOpen;
     public static bool BlocksDialogueKeyboardInput => IsMenuOpen || lastMenuToggleFrame == Time.frameCount;
+    public bool PausedRunningGameplay => isSettingOpen && !isGameEnded && timeScaleBeforeMenu > 0f;
 
     [Header("설정창 오브젝트 연결")]
     
@@ -35,6 +37,8 @@ public class PSH_Script_SettingController : MonoBehaviour
     private float timeScaleBeforeMenu;
     private bool cursorVisibleBeforeMenu;
     private CursorLockMode cursorLockBeforeMenu;
+    private YJ_Script_BallRecoveryController ballRecovery;
+    private Button emergencyRescueButton;
     private void OnEnable()
     {
         if (isSettingOpen) openMenu = this;
@@ -57,10 +61,19 @@ public class PSH_Script_SettingController : MonoBehaviour
             panelSetting.SetActive(false);
         if (panelWarning != null) panelWarning.SetActive(false);
         UpdateButtonVisibility();
+        if (gameObject.scene.name == gameSceneName)
+        {
+            ballRecovery = GetComponent<YJ_Script_BallRecoveryController>();
+            if (ballRecovery == null) ballRecovery = gameObject.AddComponent<YJ_Script_BallRecoveryController>();
+            ballRecovery.Initialize(this);
+            CreateEmergencyRescueButton();
+        }
     }
 
     void Update()
     {
+        if (isSettingOpen && emergencyRescueButton != null)
+            emergencyRescueButton.interactable = ballRecovery != null && ballRecovery.CanRequestRecovery;
         // ESC 키 입력 감지
         if (Input.GetKeyDown(KeyCode.Escape))
         {
@@ -95,6 +108,12 @@ public class PSH_Script_SettingController : MonoBehaviour
     }
     public void ToggleMenu()
     {
+        var recovery = YJ_Script_BallRecoveryController.Current;
+        if (recovery != null && recovery.IsConfirmationOpen)
+        {
+            recovery.CancelConfirmation();
+            return;
+        }
         if (isLeaving || BallARetroStartupNotice.IsVisible) return;
         if (isSettingOpen && panelWarning != null && panelWarning.activeSelf)
         {
@@ -163,6 +182,34 @@ public class PSH_Script_SettingController : MonoBehaviour
     {
         if (goToLobbyButton != null) goToLobbyButton.SetActive(IsGameplayScene);
         if (quitGameButton != null) quitGameButton.SetActive(!IsGameplayScene);
+        if (emergencyRescueButton != null)
+            emergencyRescueButton.interactable = ballRecovery != null && ballRecovery.CanRequestRecovery;
+    }
+
+    private void CreateEmergencyRescueButton()
+    {
+        if (goToLobbyButton == null || emergencyRescueButton != null) return;
+        var copy = Instantiate(goToLobbyButton, goToLobbyButton.transform.parent, false);
+        copy.name = "Button_EmergencyRescue";
+        var rect = copy.GetComponent<RectTransform>();
+        var source = goToLobbyButton.GetComponent<RectTransform>();
+        rect.anchoredPosition = new Vector2(-source.anchoredPosition.x, source.anchoredPosition.y);
+        emergencyRescueButton = copy.GetComponent<Button>();
+        // Replace persistent prefab callbacks too: RemoveAllListeners alone only
+        // removes runtime listeners and would leave the lobby action attached.
+        emergencyRescueButton.onClick = new Button.ButtonClickedEvent();
+        emergencyRescueButton.onClick.AddListener(() => {
+            if (isSettingOpen && ballRecovery != null) ballRecovery.RequestConfirmation();
+        });
+        var text = copy.GetComponentInChildren<TMPro.TMP_Text>(true);
+        if (text != null)
+        {
+            var localized = text.GetComponent<PSH_Script_LocalizedText>();
+            if (localized == null) localized = text.gameObject.AddComponent<PSH_Script_LocalizedText>();
+            localized.SetKey("Rescue_Button");
+        }
+        copy.SetActive(true);
+        emergencyRescueButton.interactable = ballRecovery != null && ballRecovery.CanRequestRecovery;
     }
 
     public void OnClickGoToLobby()

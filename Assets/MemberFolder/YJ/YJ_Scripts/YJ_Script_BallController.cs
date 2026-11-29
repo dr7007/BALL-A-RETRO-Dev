@@ -13,6 +13,9 @@ public class YJ_Script_BallController : MonoBehaviour
     }
     private ControlMode currentMode = ControlMode.Pinball;
 
+    public bool CanEmergencyRescue => isActiveAndEnabled && currentMode == ControlMode.Pinball
+        && rigidBody != null && !rigidBody.isKinematic;
+
     public bool CanAutoRescue => isActiveAndEnabled && currentMode == ControlMode.Pinball
         && rigidBody != null && !rigidBody.isKinematic
         && (rigidBody.constraints & RigidbodyConstraints.FreezePositionY) != 0;

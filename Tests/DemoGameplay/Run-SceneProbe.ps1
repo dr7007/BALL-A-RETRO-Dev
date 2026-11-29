@@ -2,9 +2,12 @@ param(
     [Parameter(Mandatory = $true)][string]$ProjectRoot,
     [Parameter(Mandatory = $true)][string]$EvidenceRoot,
     [switch]$ResultOnly,
+    [switch]$RecoveryOnly,
+    [switch]$NativeEditor,
     [string]$UnityPath = 'C:\Program Files\Unity\Hub\Editor\6000.0.60f1\Editor\Unity.exe'
 )
 $ErrorActionPreference = 'Stop'
+if ($ResultOnly -and $RecoveryOnly) { throw 'Choose ResultOnly or RecoveryOnly, not both.' }
 $source = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path.TrimEnd('\', '/')
 $project = (Resolve-Path -LiteralPath $ProjectRoot).Path.TrimEnd('\', '/')
 $evidence = [IO.Path]::GetFullPath($EvidenceRoot).TrimEnd('\', '/')
@@ -57,10 +60,13 @@ try {
     # demo ranking code. The SDK manager itself reports offline without starting it.
     [IO.File]::WriteAllText($steam, "#define DISABLESTEAMWORKS`r`n" + [IO.File]::ReadAllText($steam), [Text.UTF8Encoding]::new($false))
     Copy-Item -LiteralPath "$source/Tests/Release/BallARetroDemoSceneProbe.cs" -Destination $injected
-    $arguments = @('-batchmode', '-screen-width', '1920', '-screen-height', '1080',
+    $arguments = @('-screen-width', '1920', '-screen-height', '1080',
         '-projectPath', "`"$project`"", '-executeMethod', 'BallARetroDemoSceneAudit.Run',
         '-auditOutput', "`"$evidence`"", '-logFile', "`"$evidence/unity.log`"")
+    if ($NativeEditor) { $arguments += '-auditNativeEditor' }
+    else { $arguments = @('-batchmode') + $arguments }
     if ($ResultOnly) { $arguments += '-auditResultOnly' }
+    if ($RecoveryOnly) { $arguments += '-auditRecoveryOnly' }
     $process = Start-Process -FilePath $UnityPath -ArgumentList $arguments -WindowStyle Hidden -PassThru
     Write-Output "Scene probe Unity process: $($process.Id)"
     if (!$process.WaitForExit(900000)) {

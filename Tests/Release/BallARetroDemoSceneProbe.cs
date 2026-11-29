@@ -26,13 +26,16 @@ public static class BallARetroDemoSceneAudit
     const string OriginalSymbols = "BallARetro.DemoAudit.OriginalSymbols";
     const string OriginalProductName = "BallARetro.DemoAudit.OriginalProductName";
     public const string Output = "BallARetro.DemoAudit.Output";
+    static string lastStartupWait;
+    static double lastStartupLog;
     static BallARetroDemoSceneAudit()
     {
         EditorApplication.playModeStateChanged += OnState;
-        EditorApplication.delayCall += BeginWhenCompiled;
+        ScheduleStartup();
     }
     public static void Run()
     {
+        Debug.Log("[DemoSceneAudit] Run entered; batchMode=" + Application.isBatchMode);
         var args = Environment.GetCommandLineArgs();
         int i = Array.IndexOf(args, "-auditOutput");
         if (i < 0 || i + 1 == args.Length) throw new ArgumentException("-auditOutput is required");
@@ -41,6 +44,8 @@ public static class BallARetroDemoSceneAudit
         Directory.CreateDirectory(args[i + 1]);
         SessionState.SetString(Output, args[i + 1]);
         SessionState.SetBool("BallARetro.DemoAudit.ResultOnly", args.Contains("-auditResultOnly"));
+        SessionState.SetBool("BallARetro.DemoAudit.RecoveryOnly", args.Contains("-auditRecoveryOnly"));
+        SessionState.SetBool("BallARetro.DemoAudit.NativeEditor", args.Contains("-auditNativeEditor"));
         SessionState.SetString(OriginalSymbols, PlayerSettings.GetScriptingDefineSymbols(NamedBuildTarget.Standalone));
         SessionState.SetString(OriginalProductName, PlayerSettings.productName);
         // All implicit startup/local-record writes belong to an audit-only prefs
@@ -52,19 +57,54 @@ public static class BallARetroDemoSceneAudit
                 && s != "BALLARETRO_STEAM" && s != "BALLARETRO_DEMO")
             .Concat(new[] { "BALLARETRO_STEAM", "BALLARETRO_DEMO" }).Distinct());
         PlayerSettings.SetScriptingDefineSymbols(NamedBuildTarget.Standalone, demoSymbols);
-        EditorApplication.delayCall += BeginWhenCompiled;
+        ScheduleStartup();
+        // Native hidden editors need not schedule another GUI delayCall after
+        // executeMethod returns. Start directly when ready, with update retry
+        // retained across any compilation/domain reload still in progress.
+        BeginWhenCompiled();
+    }
+    static void ScheduleStartup()
+    {
+        EditorApplication.update -= BeginWhenCompiled;
+        EditorApplication.update += BeginWhenCompiled;
+        EditorApplication.QueuePlayerLoopUpdate();
     }
     static void BeginWhenCompiled()
     {
-        if (SessionState.GetInt(Phase, 0) != 1) return;
+        if (SessionState.GetInt(Phase, 0) != 1)
+        {
+            EditorApplication.update -= BeginWhenCompiled;
+            return;
+        }
         if (EditorApplication.isCompiling || EditorApplication.isUpdating || !BallARetroPlatform.IsDemoBuild)
-        { EditorApplication.delayCall += BeginWhenCompiled; return; }
+        {
+            string waiting = "compiling=" + EditorApplication.isCompiling + ", updating=" + EditorApplication.isUpdating
+                + ", demo=" + BallARetroPlatform.IsDemoBuild;
+            if (waiting != lastStartupWait || EditorApplication.timeSinceStartup - lastStartupLog > 5)
+            {
+                Debug.Log("[DemoSceneAudit] Waiting for startup: " + waiting);
+                lastStartupWait = waiting;
+                lastStartupLog = EditorApplication.timeSinceStartup;
+            }
+            EditorApplication.QueuePlayerLoopUpdate();
+            return;
+        }
         SessionState.SetInt(Phase, 2);
+        EditorApplication.update -= BeginWhenCompiled;
+        Debug.Log("[DemoSceneAudit] Startup ready; opening lobby");
         EditorSceneManager.OpenScene("Assets/MainScenes/Main_Scene_Lobby.unity");
+        if (SessionState.GetBool("BallARetro.DemoAudit.NativeEditor", false))
+        {
+            Type gameView = typeof(Editor).Assembly.GetType("UnityEditor.GameView");
+            EditorWindow.GetWindow(gameView, false, "Game", false).Repaint();
+        }
+        Debug.Log("[DemoSceneAudit] Requesting Play mode; nativeEditor=" + SessionState.GetBool("BallARetro.DemoAudit.NativeEditor", false));
         EditorApplication.isPlaying = true;
     }
     static void OnState(PlayModeStateChange state)
     {
+        if (SessionState.GetInt(Phase, 0) != 0)
+            Debug.Log("[DemoSceneAudit] Play mode state=" + state + ", phase=" + SessionState.GetInt(Phase, 0));
         if (SessionState.GetInt(Phase, 0) == 2 && state == PlayModeStateChange.EnteredPlayMode)
         {
             SessionState.SetInt(Phase, 3);
@@ -74,6 +114,7 @@ public static class BallARetroDemoSceneAudit
     public static void Exit(int code)
     {
         SessionState.SetInt(Phase, 0);
+        EditorApplication.update -= BeginWhenCompiled;
         try
         {
             PlayerSettings.productName = SessionState.GetString(OriginalProductName, "Ball-A-Retro Demo");
@@ -108,7 +149,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     {
         public bool success;
         public string[] checks, errors;
-        public string instrumentation = "Real release scenes/prefabs, serialized callbacks, intro/banner/retry coroutines. Seeded offers exercise actual card callbacks. Ball held stationary except authored portal/Plinko transfers; accepted bumper contacts, actual roulette stop/result and Plinko settlement drive round scoring. Test setup supplies contacts and preliminary public score awards, not private round state. Covers 2F camera plus both separate bonus tables. Steam SDK disabled only in this editor audit; not a manual free-physics or client authentication test.";
+        public string instrumentation = "Real release scenes/prefabs, serialized callbacks, intro/banner/retry coroutines. Seeded offers exercise actual card callbacks. Ball held stationary except authored portal/Plinko transfers and the emergency-recovery fall; accepted bumper contacts, actual roulette stop/result and Plinko settlement drive round scoring. Recovery uses a frozen dynamic ball to reproduce confinement, then real menu/popup callbacks and free physics to verify its fall onto the main table. Test setup supplies contacts and preliminary public score awards, not private round state. Covers 2F camera plus both separate bonus tables. Steam SDK disabled only in this editor audit; not a manual free-physics or client authentication test.";
     }
     [Serializable] sealed class RenderState
     {
@@ -130,6 +171,13 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         public string[] stack;
     }
     [Serializable] sealed class NativeCaptureState { public bool written; public string note; }
+    [Serializable] sealed class RecoveryCancelEvidence
+    {
+        public Vector3 requestedFixturePosition, positionBeforePrompt, positionBeforeCancel, positionAfterCancel;
+        public float timeScaleBeforePrompt, timeScaleAfterCancel;
+        public bool cursorVisibleBeforePrompt, cursorVisibleAfterCancel, confirmationOpenAfterCancel;
+        public string cursorLockBeforePrompt, cursorLockAfterCancel;
+    }
     [Serializable] sealed class RunTimingEvidence
     {
         public double firstRunSeconds, retrySecondsAtBind, retrySceneLoadedAt;
@@ -177,7 +225,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
     void Update()
     {
         ObserveRouletteReturnFrame();
-        if (!finished && Time.realtimeSinceStartup - started > 210)
+        if (!finished && Time.realtimeSinceStartup - started > 270)
         { errors.Add("Demo full scene flow timed out."); Finish(); }
     }
     void LateUpdate() => ObserveRouletteReturnFrame();
@@ -229,18 +277,21 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         var lobby = Object.FindFirstObjectByType<PSH_Script_LobbyUIManager>();
         Check(lobby != null && PSH_Script_SceneLoader.Instance != null, "Real lobby bootstraps the persistent scene loader");
         Capture("demo-lobby", Camera.main);
-        if (SessionState.GetBool("BallARetro.DemoAudit.ResultOnly", false))
+        bool recoveryOnly = SessionState.GetBool("BallARetro.DemoAudit.RecoveryOnly", false);
+        if (SessionState.GetBool("BallARetro.DemoAudit.ResultOnly", false) || recoveryOnly)
         {
+            string shortAudit = recoveryOnly ? "recovery" : "result";
             lobby.OnClick_StartGame();
-            yield return WaitFor(() => SceneManager.GetActiveScene().name == "Main_Scene_Game", "Actual lobby start action loads game for result-only audit");
+            yield return WaitFor(() => SceneManager.GetActiveScene().name == "Main_Scene_Game", "Actual lobby start action loads game for " + shortAudit + "-only audit");
             yield return null; yield return null;
             BindGame();
-            yield return WaitFor(() => (string)Read(PSH_Script_DialogueUI.Instance, "currentCutsceneId") == "Intro", "Result audit reaches normal intro");
+            yield return WaitFor(() => (string)Read(PSH_Script_DialogueUI.Instance, "currentCutsceneId") == "Intro", shortAudit + " audit reaches normal intro");
             PSH_Script_DialogueUI.Instance.SkipDialogue();
-            yield return WaitFor(() => IsChoiceOpen, "Result audit reaches the actual starter");
+            yield return WaitFor(() => IsChoiceOpen, shortAudit + " audit reaches the actual starter");
             yield return new WaitForSecondsRealtime(2.2f);
             yield return Pick(9, 1);
-            yield return CaptureFailureResult();
+            if (recoveryOnly) yield return VerifyEmergencyRecovery();
+            else yield return CaptureFailureResult();
             yield break;
         }
         lobby.OnClick_Tutorial();
@@ -418,6 +469,7 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
             "A single retry notification starts one banner and starter without reopening either");
         Capture("demo-retry-resumed");
         yield return VerifyPlinkoRound();
+        yield return VerifyEmergencyRecovery();
         yield return CaptureFailureResult();
     }
     IEnumerator CaptureFailureResult()
@@ -656,6 +708,155 @@ public sealed class BallARetroDemoSceneProbe : MonoBehaviour
         Check(ball.GetBallCount() == 2 && !score.HasEnded,
             "Plinko round and return do not consume an extra ball or end the run");
         Capture("demo-plinko-natural-return");
+    }
+
+    IEnumerator VerifyEmergencyRecovery()
+    {
+        var recovery = YJ_Script_BallRecoveryController.Current;
+        var settings = Object.FindFirstObjectByType<PSH_Script_SettingController>();
+        var plunger = Object.FindFirstObjectByType<KHS_Script_PlungerController>();
+        var flippers = Object.FindFirstObjectByType<KHS_Script_FliperController>();
+        Check(recovery != null && settings != null && plunger != null && flippers != null,
+            "Actual game startup installs emergency recovery and its settings integration");
+        var body = ball.GetComponent<Rigidbody>();
+        Vector3 trappedPosition = new Vector3(0f, .25f, 4.5f);
+        ball.SetControlMode(YJ_Script_BallController.ControlMode.Pinball);
+        body.isKinematic = false;
+        body.linearVelocity = body.angularVelocity = Vector3.zero;
+        // BindGame held the kinematic body at its original Transform pose.
+        // Teleport both representations before syncing this confinement fixture.
+        ball.transform.position = trappedPosition;
+        body.position = trappedPosition;
+        // Constrain this fixture's body rather than editing the controller's
+        // defaultConstraints: recovery must restore the real authored physics.
+        body.constraints = RigidbodyConstraints.FreezeAll;
+        Physics.SyncTransforms();
+        yield return new WaitForFixedUpdate();
+        Check(Vector3.Distance(body.position, trappedPosition) < .001f,
+            "The confinement fixture is physically on the main table before observation");
+        // Earlier portal tests deliberately supplied contacts instead of firing
+        // a physical launch. The held ball is now outside the launch lane.
+        if (plunger.isBallReady) plunger.SendMessage("OnTriggerExit", ball.GetComponent<Collider>());
+        Check(ActiveViewCamera() == cameras.cameraGos[0].GetComponent<Camera>()
+            && Time.timeScale == 1 && recovery.CanRequestRecovery,
+            "A dynamic main-table ball outside the launch lane is eligible for emergency recovery");
+        int startingScore = score.curScore, startingCredits = ball.GetBallCount(), startingFlips = flippers.fliper_Count;
+        float observingStarted = Time.time;
+        int earlySamples = 0;
+        while (Time.time - observingStarted < 9.5f && !recovery.IsConfirmationOpen)
+        {
+            earlySamples++;
+            yield return null;
+        }
+        Check(!recovery.IsConfirmationOpen && earlySamples > 0,
+            "The real confinement countdown stays closed through 9.5 gameplay seconds across " + earlySamples + " frames");
+        Check(Vector3.Distance(body.position, trappedPosition) < .001f,
+            "The confined ball remains at its main-table fixture position throughout observation");
+        var cancelEvidence = new RecoveryCancelEvidence { requestedFixturePosition = trappedPosition };
+        float promptDeadline = Time.realtimeSinceStartup + 4;
+        while (!recovery.IsConfirmationOpen && Time.realtimeSinceStartup < promptDeadline)
+        {
+            // Independent observation of the state immediately before the
+            // real detector opens its modal; do not read its saved-state fields.
+            cancelEvidence.positionBeforePrompt = body.position;
+            cancelEvidence.timeScaleBeforePrompt = Time.timeScale;
+            cancelEvidence.cursorVisibleBeforePrompt = Cursor.visible;
+            cancelEvidence.cursorLockBeforePrompt = Cursor.lockState.ToString();
+            yield return null;
+        }
+        Check(recovery.IsConfirmationOpen,
+            "Ten seconds of real FixedUpdate confinement opens the recovery confirmation");
+        Check(Time.timeScale == 0 && Cursor.visible && Cursor.lockState == CursorLockMode.None,
+            "Automatic recovery confirmation pauses physics and exposes an unlocked pointer");
+        var panel = Object.FindFirstObjectByType<PSH_Script_BallRescuePanel>();
+        Check(panel != null && panel.GetComponent<Canvas>().renderMode == RenderMode.ScreenSpaceOverlay,
+            "Recovery confirmation is an actual screen-space modal above gameplay");
+        Button cancel = panel.GetComponentsInChildren<Button>(true).Single(button => button.name == "Cancel");
+        Button confirm = panel.GetComponentsInChildren<Button>(true).Single(button => button.name == "Confirm");
+        Check(cancel.isActiveAndEnabled && cancel.interactable && confirm.isActiveAndEnabled && confirm.interactable,
+            "Automatic recovery offers usable cancel and move buttons");
+        yield return CaptureRecoveryNative("demo-ball-rescue-confirmation");
+        Capture("demo-ball-rescue-confirmation");
+        cancelEvidence.positionBeforeCancel = body.position;
+        cancel.onClick.Invoke();
+        cancelEvidence.positionAfterCancel = body.position;
+        cancelEvidence.timeScaleAfterCancel = Time.timeScale;
+        cancelEvidence.cursorVisibleAfterCancel = Cursor.visible;
+        cancelEvidence.cursorLockAfterCancel = Cursor.lockState.ToString();
+        cancelEvidence.confirmationOpenAfterCancel = recovery.IsConfirmationOpen;
+        File.WriteAllText(Path.Combine(output, "recovery-cancel-evidence.json"), JsonUtility.ToJson(cancelEvidence, true));
+        Check(!recovery.IsConfirmationOpen,
+            "Cancel closes the recovery confirmation [open=" + recovery.IsConfirmationOpen + "]");
+        Check(Mathf.Approximately(Time.timeScale, cancelEvidence.timeScaleBeforePrompt),
+            "Cancel restores the observed gameplay time scale [expected=" + cancelEvidence.timeScaleBeforePrompt + ", actual=" + Time.timeScale + "]");
+        Check(Cursor.visible == cancelEvidence.cursorVisibleBeforePrompt
+            && Cursor.lockState.ToString() == cancelEvidence.cursorLockBeforePrompt,
+            "Cancel restores the observed pointer state [expected=" + cancelEvidence.cursorVisibleBeforePrompt + "/"
+                + cancelEvidence.cursorLockBeforePrompt + ", actual=" + Cursor.visible + "/" + Cursor.lockState + "]");
+        Check(Vector3.Distance(body.position, cancelEvidence.positionBeforeCancel) < .001f,
+            "Cancel does not move the ball [before=" + cancelEvidence.positionBeforeCancel.ToString("F4")
+                + ", after=" + body.position.ToString("F4") + ", original fixture=" + trappedPosition.ToString("F4") + "]");
+        float dismissedAt = Time.time;
+        int dismissedSamples = 0;
+        while (Time.time - dismissedAt < 10.5f && !recovery.IsConfirmationOpen)
+        {
+            dismissedSamples++;
+            yield return null;
+        }
+        Check(!recovery.IsConfirmationOpen && dismissedSamples > 0,
+            "Declining rescue suppresses repeat prompts for the same stationary ball across " + dismissedSamples + " frames");
+        settings.ToggleMenu();
+        Check(PSH_Script_SettingController.IsMenuOpen && Time.timeScale == 0 && Cursor.visible,
+            "The real ESC menu remains usable after declining automatic rescue");
+        var emergency = settings.panelSetting.GetComponentsInChildren<Button>(true)
+            .Single(button => button.name == "Button_EmergencyRescue");
+        Check(emergency.isActiveAndEnabled && emergency.interactable,
+            "ESC exposes an enabled emergency-rescue button for the stuck main-table ball");
+        yield return CaptureRecoveryNative("demo-ball-rescue-menu");
+        Capture("demo-ball-rescue-menu");
+        emergency.onClick.Invoke();
+        Check(recovery.IsConfirmationOpen && PSH_Script_SettingController.IsMenuOpen && Time.timeScale == 0,
+            "The actual ESC emergency button opens recovery without dismissing the paused menu");
+        confirm.onClick.Invoke();
+        Check(!recovery.IsConfirmationOpen && !PSH_Script_SettingController.IsMenuOpen
+            && Time.timeScale == 1 && !Cursor.visible && ActiveViewCamera() == cameras.cameraGos[0].GetComponent<Camera>(),
+            "Confirming rescue closes both modals and restores main-table input");
+        Check(ball.gameObject.activeInHierarchy && !body.isKinematic
+            && (body.constraints & RigidbodyConstraints.FreezePositionY) == 0
+            && Vector3.Distance(body.position, new Vector3(0f, 1.1f, 4.5f)) < .001f
+            && body.linearVelocity.y < 0,
+            "The same ball starts a real downward fall from the verified upper-table recovery point");
+        Check(score.curScore == startingScore && ball.GetBallCount() == startingCredits && flippers.fliper_Count == startingFlips,
+            "Recovery itself spends no score, ball credits or flipper uses");
+        yield return WaitFor(() => (body.constraints & RigidbodyConstraints.FreezePositionY) != 0
+            && Mathf.Abs(body.position.y - .25f) < .01f,
+            "The recovered ball physically reaches Playfield and restores its authored pinball plane", 4);
+        Check(!body.isKinematic && ball.CanAutoRescue && score.IsPlaying,
+            "Landing restores a live pinball instead of leaving the recovered ball frozen or detached");
+        body.isKinematic = true; // Subsequent ordinary contacts are outside this isolated recovery check.
+        Check(score.curScore == startingScore && ball.GetBallCount() == startingCredits && flippers.fliper_Count == startingFlips,
+            "The clear recovery drop leaves score and remaining resources unchanged through landing");
+        yield return CaptureRecoveryNative("demo-ball-rescue-after-drop");
+        Capture("demo-ball-rescue-after-drop");
+    }
+
+    IEnumerator CaptureRecoveryNative(string name)
+    {
+        if (!SessionState.GetBool("BallARetro.DemoAudit.NativeEditor", false)) yield break;
+        // This capture must finish before Capture's explicitly labeled camera
+        // fallback temporarily changes any Overlay canvas bindings.
+        Canvas.ForceUpdateCanvases();
+        yield return null;
+        string path = Path.Combine(output, name + "-native.png");
+        ScreenCapture.CaptureScreenshot(path);
+        float deadline = Time.realtimeSinceStartup + 3;
+        while (!File.Exists(path) && Time.realtimeSinceStartup < deadline) yield return null;
+        yield return null;
+        bool written = File.Exists(path) && new FileInfo(path).Length > 100;
+        File.WriteAllText(Path.Combine(output, name + "-native-state.json"), JsonUtility.ToJson(new NativeCaptureState {
+            written = written, note = "Native Game View screenshot with original Canvas modes and camera bindings; no capture-time conversion."
+        }, true));
+        Check(written, name + ": native Game View screenshot saved without changing Canvas render mode");
     }
 
     bool IsChoiceOpen => choices != null && (bool)Read(choices, "isOpen");

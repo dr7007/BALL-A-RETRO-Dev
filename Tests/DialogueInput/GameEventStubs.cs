@@ -3,6 +3,18 @@
 using System;
 using UnityEngine;
 
+#if !BALL_RECOVERY_UI_TESTS && !BALL_RECOVERY_TESTS
+public sealed class YJ_Script_BallRecoveryController : MonoBehaviour
+{
+    public static YJ_Script_BallRecoveryController Current => null;
+    public bool CanRequestRecovery => false;
+    public bool IsConfirmationOpen => false;
+    public void Initialize(PSH_Script_SettingController settings) { }
+    public bool RequestConfirmation() => false;
+    public void CancelConfirmation() { }
+}
+#endif
+
 public class KHS_Script_ScoreManager : MonoBehaviour
 {
     public bool HasEnded { get; set; }
